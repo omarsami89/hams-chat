@@ -5,11 +5,12 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <meta name="theme-color" content="#0f5c4d" />
     <meta name="description" content="همس — تطبيق محادثات ومكالمات صوتية ومرئية خاصة ومشفّرة بالكامل من طرف إلى طرف" />
+    <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
     <meta name="apple-mobile-web-app-title" content="همس" />
-    <link rel="icon" type="image/png" href="/icon-192.png" />
-    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <link rel="icon" type="image/png" sizes="192x192" href="/icon-192.png" />
+    <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
@@ -17,6 +18,19 @@
       rel="stylesheet"
     />
     <title>همس — تواصل خاص ومشفّر بالكامل</title>
+    <script>
+      // Capture Chrome/Android beforeinstallprompt immediately before React mounts
+      window.__hamsInstallPrompt = null;
+      window.addEventListener('beforeinstallprompt', function (e) {
+        e.preventDefault();
+        window.__hamsInstallPrompt = e;
+        window.dispatchEvent(new CustomEvent('hams:install-ready'));
+      });
+      window.addEventListener('appinstalled', function () {
+        window.__hamsInstallPrompt = null;
+        window.dispatchEvent(new CustomEvent('hams:installed'));
+      });
+    </script>
   </head>
   <body>
     <div id="root"></div>

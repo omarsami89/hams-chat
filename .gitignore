@@ -6,3 +6,4 @@ deploy/livekit.yaml
 deploy/nginx-sni.conf
 *.log
 .DS_Store
+*-recovery.txt

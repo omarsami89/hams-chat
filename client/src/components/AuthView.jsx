@@ -21,6 +21,7 @@ import {
   restoreEncryptedKeyBackup,
   saveIdentityLocally
 } from '../crypto/e2ee.js';
+import InstallPrompt from './InstallPrompt.jsx';
 
 export default function AuthView({ status, inviteCode, theme, onToggleTheme, onAuthenticated }) {
   const isBootstrap = status && !status.initialized;
@@ -243,6 +244,8 @@ export default function AuthView({ status, inviteCode, theme, onToggleTheme, onA
             {theme === 'dark' ? <Sun size={18} /> : <Moon size={18} />}
           </button>
         </div>
+
+        <InstallPrompt compact />
 
         {mode === 'bootstrap' && (
           <div className="alert info">
