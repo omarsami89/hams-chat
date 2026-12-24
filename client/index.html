@@ -30,6 +30,20 @@
         window.__hamsInstallPrompt = null;
         window.dispatchEvent(new CustomEvent('hams:installed'));
       });
+      if ('serviceWorker' in navigator) {
+        var refreshing = false;
+        navigator.serviceWorker.addEventListener('controllerchange', function () {
+          if (!refreshing) {
+            refreshing = true;
+            window.location.reload();
+          }
+        });
+        window.addEventListener('load', function () {
+          navigator.serviceWorker.getRegistrations().then(function (regs) {
+            regs.forEach(function (r) { r.update(); });
+          });
+        });
+      }
     </script>
   </head>
   <body>
