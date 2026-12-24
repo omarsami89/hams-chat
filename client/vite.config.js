@@ -7,7 +7,6 @@ export default defineConfig({
     react(),
     VitePWA({
       registerType: 'autoUpdate',
-      includeAssets: ['icon-192.png', 'icon-512.png', 'apple-touch-icon.png', 'sw-push.js'],
       manifest: {
         id: '/',
         name: 'همس — محادثات ومكالمات مشفّرة',
@@ -22,6 +21,7 @@ export default defineConfig({
         orientation: 'portrait-primary',
         background_color: '#0b2e28',
         theme_color: '#0f5c4d',
+        prefer_related_applications: false,
         categories: ['social', 'communication'],
         icons: [
           {
@@ -48,11 +48,28 @@ export default defineConfig({
             type: 'image/png',
             purpose: 'maskable'
           }
+        ],
+        screenshots: [
+          {
+            src: '/screenshot-mobile.png',
+            sizes: '540x960',
+            type: 'image/png',
+            form_factor: 'narrow',
+            label: 'همس على الهاتف — محادثات ومكالمات مشفّرة'
+          },
+          {
+            src: '/screenshot-desktop.png',
+            sizes: '1280x720',
+            type: 'image/png',
+            form_factor: 'wide',
+            label: 'همس على الكمبيوتر — محادثات ومكالمات مشفّرة'
+          }
         ]
       },
       workbox: {
         importScripts: ['/sw-push.js'],
         globPatterns: ['**/*.{js,css,html,ico,png,svg,woff2}'],
+        globIgnores: ['**/screenshot-*.png'],
         navigateFallback: '/index.html',
         navigateFallbackDenylist: [/^\/api\//, /^\/socket\.io\//],
         cleanupOutdatedCaches: true,
