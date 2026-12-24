@@ -1,0 +1,17 @@
+{
+    email {$ADMIN_EMAIL}
+    https_port 8443
+}
+
+{$CHAT_DOMAIN}:8443 {
+    reverse_proxy hams-app:3001
+}
+
+{$CALL_DOMAIN}:8443 {
+    reverse_proxy livekit:7880
+}
+
+# Obtain & auto-renew Let's Encrypt certificate for TURN/TLS subdomain
+{$TURN_DOMAIN}:8443 {
+    respond "Hams TURN/TLS Endpoint" 200
+}

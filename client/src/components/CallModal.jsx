@@ -1,0 +1,392 @@
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  Mic,
+  MicOff,
+  Video,
+  VideoOff,
+  PhoneOff,
+  MonitorUp,
+  Lock,
+  ShieldCheck
+} from 'lucide-react';
+import { ExternalE2EEKeyProvider, Room, RoomEvent, Track } from 'livekit-client';
+import E2EEWorker from 'livekit-client/e2ee-worker?worker';
+import { api } from '../services/api.js';
+import { getSocket } from '../services/socket.js';
+import { deriveCallE2eeKey } from '../crypto/e2ee.js';
+import { getRoomDisplay } from './Sidebar.jsx';
+
+function MediaTile({ participant, isLocal }) {
+  const videoRef = useRef(null);
+  const audioRef = useRef(null);
+
+  useEffect(() => {
+    if (participant.videoTrack && videoRef.current) {
+      if (typeof participant.videoTrack.attach === 'function') {
+        participant.videoTrack.attach(videoRef.current);
+        return () => participant.videoTrack.detach(videoRef.current);
+      } else if (participant.videoTrack instanceof MediaStream) {
+        videoRef.current.srcObject = participant.videoTrack;
+      }
+    }
+  }, [participant.videoTrack]);
+
+  useEffect(() => {
+    if (!isLocal && participant.audioTrack && audioRef.current) {
+      if (typeof participant.audioTrack.attach === 'function') {
+        participant.audioTrack.attach(audioRef.current);
+        return () => participant.audioTrack.detach(audioRef.current);
+      } else if (participant.audioTrack instanceof MediaStream) {
+        audioRef.current.srcObject = participant.audioTrack;
+      }
+    }
+  }, [participant.audioTrack, isLocal]);
+
+  return (
+    <div className="call-tile">
+      {participant.hasVideo ? (
+        <video ref={videoRef} autoPlay playsInline muted={isLocal} />
+      ) : (
+        <div className="avatar lg" style={{ background: participant.avatarColor || '#0f5c4d' }}>
+          {(participant.name || 'م').slice(0, 2)}
+        </div>
+      )}
+      {!isLocal && <audio ref={audioRef} autoPlay playsInline />}
+      <div className="call-tile-label">
+        {participant.name} {isLocal ? '(أنت)' : ''}
+      </div>
+    </div>
+  );
+}
+
+export default function CallModal({ room, callType, currentUser, roomKey, onClose }) {
+  const [status, setStatus] = useState('جارٍ تأسيس الاتصال المشفّر...');
+  const [engineLabel, setEngineLabel] = useState('E2EE');
+  const [micOn, setMicOn] = useState(true);
+  const [camOn, setCamOn] = useState(callType === 'video');
+  const [screenOn, setScreenOn] = useState(false);
+  const [elapsed, setElapsed] = useState(0);
+  const [tiles, setTiles] = useState([]);
+  const [error, setError] = useState('');
+
+  const lkRoomRef = useRef(null);
+  const localStreamRef = useRef(null);
+  const peersRef = useRef(new Map());
+
+  const disp = getRoomDisplay(room, currentUser.id);
+
+  useEffect(() => {
+    const timer = setInterval(() => setElapsed((s) => s + 1), 1000);
+    return () => clearInterval(timer);
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+
+    async function startCall() {
+      try {
+        await api.ringRoom(room.id, callType);
+        const tokenData = await api.getCallToken(room.id);
+        if (cancelled) return;
+
+        if (tokenData.mode === 'livekit' && tokenData.token && tokenData.url) {
+          await startLiveKitE2EE(tokenData);
+        } else {
+          await startP2PFallback(tokenData);
+        }
+      } catch (err) {
+        if (!cancelled) {
+          setError(err.message || 'تعذر بدء المكالمة. تأكد من السماح للميكروفون والكاميرا.');
+        }
+      }
+    }
+
+    async function startLiveKitE2EE(tokenData) {
+      setEngineLabel('LiveKit E2EE (AES-GCM)');
+      const keyProvider = new ExternalE2EEKeyProvider();
+      const callKey = await deriveCallE2eeKey(roomKey, room.id);
+      await keyProvider.setKey(callKey);
+
+      const lkRoom = new Room({
+        adaptiveStream: true,
+        dynacast: true,
+        e2ee: {
+          keyProvider,
+          worker: new E2EEWorker()
+        }
+      });
+
+      const syncParticipants = () => {
+        const list = [];
+        const local = lkRoom.localParticipant;
+        const localCam = local.getTrackPublication(Track.Source.Camera)?.track;
+        const localScreen = local.getTrackPublication(Track.Source.ScreenShare)?.track;
+        list.push({
+          id: local.identity || currentUser.id,
+          name: currentUser.displayName,
+          avatarColor: currentUser.avatarColor,
+          isLocal: true,
+          videoTrack: localScreen || localCam || null,
+          hasVideo: Boolean((localScreen && !localScreen.isMuted) || (localCam && !localCam.isMuted))
+        });
+
+        for (const p of lkRoom.remoteParticipants.values()) {
+          const cam = p.getTrackPublication(Track.Source.Camera)?.track;
+          const scr = p.getTrackPublication(Track.Source.ScreenShare)?.track;
+          const aud = p.getTrackPublication(Track.Source.Microphone)?.track;
+          list.push({
+            id: p.identity,
+            name: p.name || p.identity,
+            isLocal: false,
+            videoTrack: scr || cam || null,
+            audioTrack: aud || null,
+            hasVideo: Boolean(scr || cam)
+          });
+        }
+        setTiles(list);
+      };
+
+      lkRoom
+        .on(RoomEvent.ParticipantConnected, syncParticipants)
+        .on(RoomEvent.ParticipantDisconnected, syncParticipants)
+        .on(RoomEvent.TrackSubscribed, syncParticipants)
+        .on(RoomEvent.TrackUnsubscribed, syncParticipants)
+        .on(RoomEvent.LocalTrackPublished, syncParticipants)
+        .on(RoomEvent.LocalTrackUnpublished, syncParticipants)
+        .on(RoomEvent.TrackMuted, syncParticipants)
+        .on(RoomEvent.TrackUnmuted, syncParticipants);
+
+      await lkRoom.connect(tokenData.url, tokenData.token);
+      await lkRoom.setE2EEEnabled(true);
+      await lkRoom.localParticipant.setMicrophoneEnabled(true);
+      if (callType === 'video') {
+        await lkRoom.localParticipant.setCameraEnabled(true);
+      }
+
+      lkRoomRef.current = lkRoom;
+      setStatus('متصل • مكالمة مشفّرة بالكامل');
+      syncParticipants();
+    }
+
+    async function startP2PFallback(tokenData) {
+      setEngineLabel('WebRTC DTLS-SRTP (وضع محلي)');
+      const socket = getSocket();
+      let stream = null;
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({
+          audio: true,
+          video: callType === 'video'
+        });
+      } catch {
+        // Headless or no-media device fallback
+        stream = new MediaStream();
+        setMicOn(false);
+        setCamOn(false);
+      }
+      localStreamRef.current = stream;
+
+      const remoteStreams = new Map();
+      const refreshTiles = () => {
+        const list = [
+          {
+            id: currentUser.id,
+            name: currentUser.displayName,
+            avatarColor: currentUser.avatarColor,
+            isLocal: true,
+            videoTrack: stream,
+            hasVideo: stream.getVideoTracks().some((t) => t.enabled)
+          }
+        ];
+        for (const [peerId, info] of remoteStreams.entries()) {
+          list.push({
+            id: peerId,
+            name: info.name,
+            isLocal: false,
+            videoTrack: info.stream,
+            audioTrack: info.stream,
+            hasVideo: info.stream.getVideoTracks().length > 0
+          });
+        }
+        setTiles(list);
+      };
+
+      const createPeer = (targetUserId, targetName, initiator) => {
+        if (peersRef.current.has(targetUserId)) return peersRef.current.get(targetUserId);
+        const pc = new RTCPeerConnection({ iceServers: tokenData.iceServers });
+        stream.getTracks().forEach((t) => pc.addTrack(t, stream));
+
+        pc.onicecandidate = (ev) => {
+          if (ev.candidate) {
+            socket?.emit('webrtc:signal', { roomId: room.id, targetUserId, data: { candidate: ev.candidate } });
+          }
+        };
+
+        pc.ontrack = (ev) => {
+          const remoteStream = ev.streams[0];
+          if (remoteStream) {
+            remoteStreams.set(targetUserId, { name: targetName, stream: remoteStream });
+            refreshTiles();
+          }
+        };
+
+        peersRef.current.set(targetUserId, pc);
+
+        if (initiator) {
+          pc.createOffer()
+            .then((offer) => pc.setLocalDescription(offer).then(() => offer))
+            .then((offer) => socket?.emit('webrtc:signal', { roomId: room.id, targetUserId, data: { sdp: offer } }));
+        }
+        return pc;
+      };
+
+      const onPeerJoined = ({ roomId: rId, userId, displayName }) => {
+        if (rId !== room.id || userId === currentUser.id) return;
+        createPeer(userId, displayName, true);
+      };
+
+      const onPeerLeft = ({ roomId: rId, userId }) => {
+        if (rId !== room.id) return;
+        peersRef.current.get(userId)?.close();
+        peersRef.current.delete(userId);
+        remoteStreams.delete(userId);
+        refreshTiles();
+      };
+
+      const onSignal = async ({ roomId: rId, fromUserId, fromDisplayName, data }) => {
+        if (rId !== room.id) return;
+        const pc = createPeer(fromUserId, fromDisplayName, false);
+        if (data.sdp) {
+          await pc.setRemoteDescription(new RTCSessionDescription(data.sdp));
+          if (data.sdp.type === 'offer') {
+            const answer = await pc.createAnswer();
+            await pc.setLocalDescription(answer);
+            socket?.emit('webrtc:signal', { roomId: room.id, targetUserId: fromUserId, data: { sdp: answer } });
+          }
+        } else if (data.candidate) {
+          await pc.addIceCandidate(new RTCIceCandidate(data.candidate)).catch(() => {});
+        }
+      };
+
+      socket?.on('webrtc:peer_joined', onPeerJoined);
+      socket?.on('webrtc:peer_left', onPeerLeft);
+      socket?.on('webrtc:signal', onSignal);
+      socket?.emit('webrtc:join', { roomId: room.id });
+
+      setStatus('متصل • بانتظار انضمام الطرف الآخر');
+      refreshTiles();
+
+      return () => {
+        socket?.emit('webrtc:leave', { roomId: room.id });
+        socket?.off('webrtc:peer_joined', onPeerJoined);
+        socket?.off('webrtc:peer_left', onPeerLeft);
+        socket?.off('webrtc:signal', onSignal);
+      };
+    }
+
+    startCall();
+
+    return () => {
+      cancelled = true;
+      lkRoomRef.current?.disconnect();
+      localStreamRef.current?.getTracks().forEach((t) => t.stop());
+      peersRef.current.forEach((pc) => pc.close());
+      peersRef.current.clear();
+      api.leaveCall(room.id).catch(() => {});
+      getSocket()?.emit('webrtc:leave', { roomId: room.id });
+    };
+  }, [room.id, callType]);
+
+  async function toggleMic() {
+    const next = !micOn;
+    setMicOn(next);
+    if (lkRoomRef.current) {
+      await lkRoomRef.current.localParticipant.setMicrophoneEnabled(next);
+    } else if (localStreamRef.current) {
+      localStreamRef.current.getAudioTracks().forEach((t) => (t.enabled = next));
+    }
+  }
+
+  async function toggleCam() {
+    const next = !camOn;
+    setCamOn(next);
+    if (lkRoomRef.current) {
+      await lkRoomRef.current.localParticipant.setCameraEnabled(next);
+    } else if (localStreamRef.current) {
+      localStreamRef.current.getVideoTracks().forEach((t) => (t.enabled = next));
+    }
+  }
+
+  async function toggleScreen() {
+    if (!lkRoomRef.current) return;
+    const next = !screenOn;
+    try {
+      await lkRoomRef.current.localParticipant.setScreenShareEnabled(next);
+      setScreenOn(next);
+    } catch {
+      // user cancelled screen share
+    }
+  }
+
+  const mm = String(Math.floor(elapsed / 60)).padStart(2, '0');
+  const ss = String(elapsed % 60).padStart(2, '0');
+
+  return (
+    <div className="call-overlay" role="dialog" aria-label="شاشة المكالمة المشفّرة">
+      <div className="call-topbar">
+        <div>
+          <div style={{ fontWeight: 700, fontSize: '1.05rem', display: 'flex', alignItems: 'center', gap: 8 }}>
+            <span>{disp.title}</span>
+            <span style={{ fontFamily: 'monospace', fontSize: '0.88rem', opacity: 0.8 }}>{mm}:{ss}</span>
+          </div>
+          <div style={{ fontSize: '0.78rem', opacity: 0.78, marginTop: 2 }}>{error || status}</div>
+        </div>
+
+        <span className="badge" style={{ background: 'rgba(20, 184, 150, 0.18)', color: '#5eead4' }}>
+          <ShieldCheck size={14} />
+          {engineLabel}
+        </span>
+      </div>
+
+      <div className="call-grid">
+        {tiles.length === 0 ? (
+          <div className="call-tile">
+            <div className="avatar lg" style={{ background: disp.avatarColor }}>
+              {disp.avatarText}
+            </div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: '0.9rem', opacity: 0.85 }}>
+              <Lock size={15} />
+              جارٍ تفعيل التشفير الكامل للمكالمة...
+            </div>
+          </div>
+        ) : (
+          tiles.map((t) => <MediaTile key={t.id} participant={t} isLocal={t.isLocal} />)
+        )}
+      </div>
+
+      <div className="call-controls">
+        <button type="button" className={`call-ctrl-btn ${!micOn ? 'off' : ''}`} onClick={toggleMic} title="الميكروفون">
+          {micOn ? <Mic size={22} /> : <MicOff size={22} />}
+        </button>
+
+        <button type="button" className={`call-ctrl-btn ${!camOn ? 'off' : ''}`} onClick={toggleCam} title="الكاميرا">
+          {camOn ? <Video size={22} /> : <VideoOff size={22} />}
+        </button>
+
+        {lkRoomRef.current && (
+          <button
+            type="button"
+            className={`call-ctrl-btn ${screenOn ? 'off' : ''}`}
+            onClick={toggleScreen}
+            title="مشاركة الشاشة"
+          >
+            <MonitorUp size={22} />
+          </button>
+        )}
+
+        <button id="btn-end-call" type="button" className="call-ctrl-btn end" onClick={onClose} title="إنهاء المكالمة">
+          <PhoneOff size={22} />
+        </button>
+      </div>
+    </div>
+  );
+}

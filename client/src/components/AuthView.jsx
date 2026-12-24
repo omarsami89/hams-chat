@@ -1,0 +1,430 @@
+import React, { useEffect, useState } from 'react';
+import {
+  ShieldCheck,
+  KeyRound,
+  Fingerprint,
+  Copy,
+  Check,
+  Lock,
+  UserPlus,
+  LogIn,
+  Moon,
+  Sun
+} from 'lucide-react';
+import { startAuthentication } from '@simplewebauthn/browser';
+import { api, setStoredToken } from '../services/api.js';
+import {
+  createEncryptedKeyBackup,
+  generateIdentityKeyPair,
+  generateRecoveryCode,
+  loadIdentityLocally,
+  restoreEncryptedKeyBackup,
+  saveIdentityLocally
+} from '../crypto/e2ee.js';
+
+export default function AuthView({ status, inviteCode, theme, onToggleTheme, onAuthenticated }) {
+  const isBootstrap = status && !status.initialized;
+  const [mode, setMode] = useState(inviteCode ? 'register' : isBootstrap ? 'bootstrap' : 'login');
+
+  const [inviteInfo, setInviteInfo] = useState(null);
+  const [inviteError, setInviteError] = useState('');
+
+  const [username, setUsername] = useState('');
+  const [displayName, setDisplayName] = useState('');
+  const [password, setPassword] = useState('');
+  const [bootstrapToken, setBootstrapToken] = useState('');
+  const [recoveryCode, setRecoveryCode] = useState(() => generateRecoveryCode());
+  const [copiedRecovery, setCopiedRecovery] = useState(false);
+
+  // Recovery unlock flow (when logging in from a new device without local IndexedDB keys)
+  const [pendingSession, setPendingSession] = useState(null);
+  const [unlockPassphrase, setUnlockPassphrase] = useState('');
+
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState('');
+
+  useEffect(() => {
+    if (isBootstrap) {
+      setMode('bootstrap');
+    } else if (inviteCode) {
+      setMode('register');
+      api
+        .checkInvite(inviteCode)
+        .then((data) => {
+          setInviteInfo(data);
+          setInviteError('');
+        })
+        .catch((err) => {
+          setInviteInfo(null);
+          setInviteError(err.message);
+        });
+    }
+  }, [isBootstrap, inviteCode]);
+
+  async function finalizeAuth(token, user, localIdentity = null) {
+    setStoredToken(token);
+    const identity = localIdentity || (await loadIdentityLocally(user.id));
+    if (identity) {
+      onAuthenticated({ user, identity });
+      return;
+    }
+    // New device: needs Recovery Passphrase to decrypt the server-stored encrypted private key vault
+    if (user.keyBackup) {
+      setPendingSession({ token, user });
+      return;
+    }
+    // Fallback: generate fresh local identity and back it up
+    const fresh = await generateIdentityKeyPair();
+    await saveIdentityLocally(user.id, fresh.privateKeyJwk, fresh.publicKeyJwk);
+    onAuthenticated({
+      user,
+      identity: { privateKeyJwk: fresh.privateKeyJwk, publicKeyJwk: fresh.publicKeyJwk }
+    });
+  }
+
+  async function handleBootstrap(e) {
+    e.preventDefault();
+    setError('');
+    setLoading(true);
+    try {
+      const kp = await generateIdentityKeyPair();
+      const keyBackup = await createEncryptedKeyBackup(kp.privateKeyJwk, kp.publicKeyJwk, recoveryCode);
+      const { token, user } = await api.bootstrapAdmin({
+        username,
+        displayName,
+        password,
+        bootstrapToken: bootstrapToken || undefined,
+        publicKey: kp.publicKeyJwk,
+        keyBackup
+      });
+      await saveIdentityLocally(user.id, kp.privateKeyJwk, kp.publicKeyJwk);
+      await finalizeAuth(token, user, { privateKeyJwk: kp.privateKeyJwk, publicKeyJwk: kp.publicKeyJwk });
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function handleRegister(e) {
+    e.preventDefault();
+    setError('');
+    setLoading(true);
+    try {
+      const kp = await generateIdentityKeyPair();
+      const keyBackup = await createEncryptedKeyBackup(kp.privateKeyJwk, kp.publicKeyJwk, recoveryCode);
+      const { token, user } = await api.register({
+        inviteCode,
+        username,
+        displayName,
+        password,
+        publicKey: kp.publicKeyJwk,
+        keyBackup
+      });
+      await saveIdentityLocally(user.id, kp.privateKeyJwk, kp.publicKeyJwk);
+      window.history.replaceState({}, '', '/');
+      await finalizeAuth(token, user, { privateKeyJwk: kp.privateKeyJwk, publicKeyJwk: kp.publicKeyJwk });
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function handleLogin(e) {
+    e.preventDefault();
+    setError('');
+    setLoading(true);
+    try {
+      const { token, user } = await api.login({ username, password });
+      await finalizeAuth(token, user);
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function handlePasskeyLogin() {
+    if (!username.trim()) {
+      setError('أدخل اسم المستخدم أولاً ثم اضغط الدخول بالبصمة');
+      return;
+    }
+    setError('');
+    setLoading(true);
+    try {
+      const { options, userId } = await api.passkeyLoginOptions(username.trim());
+      const assertion = await startAuthentication({ optionsJSON: options });
+      const { token, user } = await api.passkeyLoginVerify({ userId, response: assertion });
+      await finalizeAuth(token, user);
+    } catch (err) {
+      setError(err.message || 'تم إلغاء أو فشل التحقق بالبصمة');
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function handleUnlockBackup(e) {
+    e.preventDefault();
+    setError('');
+    setLoading(true);
+    try {
+      const restored = await restoreEncryptedKeyBackup(pendingSession.user.keyBackup, unlockPassphrase);
+      await saveIdentityLocally(pendingSession.user.id, restored.privateKeyJwk, restored.publicKeyJwk);
+      onAuthenticated({ user: pendingSession.user, identity: restored });
+    } catch {
+      setError('مفتاح الاسترداد غير صحيح. تأكد من كتابته بدقة.');
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  function copyRecovery() {
+    navigator.clipboard?.writeText(recoveryCode);
+    setCopiedRecovery(true);
+    setTimeout(() => setCopiedRecovery(false), 2000);
+  }
+
+  if (pendingSession) {
+    return (
+      <main className="auth-page">
+        <section className="auth-card">
+          <div className="auth-brand">
+            <img src="/icon-192.png" alt="همس" />
+            <div>
+              <h1>فك تشفير هويتك</h1>
+              <p>هذا جهاز جديد — أدخل مفتاح الاسترداد لاستعادة رسائلك المشفّرة</p>
+            </div>
+          </div>
+
+          {error && <div className="alert error">{error}</div>}
+
+          <form className="auth-form" onSubmit={handleUnlockBackup}>
+            <div className="field-group">
+              <label className="field-label" htmlFor="unlock-pass">
+                مفتاح الاسترداد السري (Recovery Key)
+              </label>
+              <input
+                id="unlock-pass"
+                className="input ltr-input"
+                placeholder="HAMS-XXXX-XXXX-XXXX-XXXX"
+                value={unlockPassphrase}
+                onChange={(e) => setUnlockPassphrase(e.target.value)}
+                required
+              />
+            </div>
+            <button id="btn-unlock-vault" className="btn btn-primary" type="submit" disabled={loading}>
+              <KeyRound size={18} />
+              {loading ? 'جارٍ فك التشفير محلياً...' : 'استعادة المفاتيح والدخول'}
+            </button>
+          </form>
+        </section>
+      </main>
+    );
+  }
+
+  return (
+    <main className="auth-page">
+      <section className="auth-card">
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start' }}>
+          <div className="auth-brand">
+            <img src="/icon-192.png" alt="شعار همس" />
+            <div>
+              <h1>همس</h1>
+              <p>محادثات ومكالمات خاصة ومشفّرة بالكامل</p>
+            </div>
+          </div>
+          <button
+            type="button"
+            className="icon-btn"
+            onClick={onToggleTheme}
+            title={theme === 'dark' ? 'الوضع النهاري' : 'الوضع الليلي'}
+          >
+            {theme === 'dark' ? <Sun size={18} /> : <Moon size={18} />}
+          </button>
+        </div>
+
+        {mode === 'bootstrap' && (
+          <div className="alert info">
+            <ShieldCheck size={18} style={{ flexShrink: 0, marginTop: 2 }} />
+            <div>
+              <strong>إعداد حساب الأدمن الأول:</strong> بمجرد إنشاء هذا الحساب، سيُغلق التسجيل العام ولن ينضم أحد إلا برابط دعوة منك.
+            </div>
+          </div>
+        )}
+
+        {mode === 'register' && inviteInfo && (
+          <div className="alert info">
+            <UserPlus size={18} style={{ flexShrink: 0, marginTop: 2 }} />
+            <div>
+              دعاك <strong>{inviteInfo.inviterName}</strong> للانضمام إلى همس
+              {inviteInfo.autoRoomName ? ` (مع إضافة تلقائية لمجموعة "${inviteInfo.autoRoomName}")` : ''}.
+            </div>
+          </div>
+        )}
+
+        {mode === 'register' && inviteError && <div className="alert error">{inviteError}</div>}
+        {error && <div className="alert error">{error}</div>}
+
+        {mode === 'login' && (
+          <form className="auth-form" onSubmit={handleLogin}>
+            <div className="field-group">
+              <label className="field-label" htmlFor="login-username">
+                اسم المستخدم
+              </label>
+              <input
+                id="login-username"
+                className="input ltr-input"
+                placeholder="username"
+                autoComplete="username"
+                value={username}
+                onChange={(e) => setUsername(e.target.value)}
+                required
+              />
+            </div>
+
+            <div className="field-group">
+              <label className="field-label" htmlFor="login-password">
+                كلمة المرور
+              </label>
+              <input
+                id="login-password"
+                type="password"
+                className="input ltr-input"
+                placeholder="••••••••"
+                autoComplete="current-password"
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                required
+              />
+            </div>
+
+            <button id="btn-login" className="btn btn-primary" type="submit" disabled={loading}>
+              <LogIn size={18} />
+              {loading ? 'جارٍ تسجيل الدخول...' : 'تسجيل الدخول'}
+            </button>
+
+            <button
+              id="btn-passkey-login"
+              type="button"
+              className="btn btn-secondary"
+              onClick={handlePasskeyLogin}
+              disabled={loading}
+            >
+              <Fingerprint size={18} />
+              الدخول بالبصمة / Face ID (Passkey)
+            </button>
+          </form>
+        )}
+
+        {(mode === 'bootstrap' || (mode === 'register' && !inviteError)) && (
+          <form className="auth-form" onSubmit={mode === 'bootstrap' ? handleBootstrap : handleRegister}>
+            {mode === 'bootstrap' && status?.requiresBootstrapToken && (
+              <div className="field-group">
+                <label className="field-label" htmlFor="bootstrap-token">
+                  رمز التهيئة الأولية (من ملف .env على الـ VPS)
+                </label>
+                <input
+                  id="bootstrap-token"
+                  className="input ltr-input"
+                  value={bootstrapToken}
+                  onChange={(e) => setBootstrapToken(e.target.value)}
+                  required
+                />
+              </div>
+            )}
+
+            <div className="field-group">
+              <label className="field-label" htmlFor="reg-display">
+                الاسم الظاهر
+              </label>
+              <input
+                id="reg-display"
+                className="input"
+                placeholder="مثلاً: أحمد"
+                value={displayName}
+                onChange={(e) => setDisplayName(e.target.value)}
+                required
+              />
+            </div>
+
+            <div className="field-group">
+              <label className="field-label" htmlFor="reg-username">
+                اسم المستخدم (حروف إنجليزية وأرقام)
+              </label>
+              <input
+                id="reg-username"
+                className="input ltr-input"
+                placeholder="ahmad"
+                value={username}
+                onChange={(e) => setUsername(e.target.value)}
+                required
+              />
+            </div>
+
+            <div className="field-group">
+              <label className="field-label" htmlFor="reg-password">
+                كلمة المرور (8 أحرف على الأقل)
+              </label>
+              <input
+                id="reg-password"
+                type="password"
+                className="input ltr-input"
+                placeholder="••••••••"
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                minLength={8}
+                required
+              />
+            </div>
+
+            <div className="recovery-box">
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                <span className="field-label" style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
+                  <KeyRound size={15} />
+                  مفتاح استرداد التشفير (احفظه في مكان آمن)
+                </span>
+                <button type="button" className="btn-ghost" onClick={copyRecovery} style={{ padding: '4px 8px', fontSize: '0.78rem' }}>
+                  {copiedRecovery ? <Check size={14} /> : <Copy size={14} />}
+                  {copiedRecovery ? 'تم النسخ' : 'نسخ'}
+                </button>
+              </div>
+              <div className="recovery-code">{recoveryCode}</div>
+              <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>
+                يُستخدم لتشفير نسخة احتياطية من مفاتيحك؛ بدونه لا يمكن للسيرفر استعادة رسائلك على جهاز جديد.
+              </span>
+            </div>
+
+            <button id="btn-submit-register" className="btn btn-primary" type="submit" disabled={loading}>
+              <Lock size={18} />
+              {loading
+                ? 'جارٍ توليد مفاتيح التشفير...'
+                : mode === 'bootstrap'
+                  ? 'إنشاء حساب الأدمن وبدء همس'
+                  : 'توليد الهوية المشفّرة والانضمام'}
+            </button>
+          </form>
+        )}
+
+        <div className="auth-footer">
+          <span style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+            <ShieldCheck size={15} color="var(--accent)" />
+            تشفير كامل E2EE داخل جهازك
+          </span>
+          {mode === 'register' && !isBootstrap && (
+            <button
+              type="button"
+              className="btn-ghost"
+              onClick={() => {
+                setMode('login');
+                window.history.replaceState({}, '', '/');
+              }}
+            >
+              لديك حساب؟ دخول
+            </button>
+          )}
+        </div>
+      </section>
+    </main>
+  );
+}

@@ -1,0 +1,28 @@
+port: 7880
+bind_addresses:
+  - "0.0.0.0"
+
+rtc:
+  tcp_port: 7881
+  port_range_start: 50000
+  port_range_end: 50200
+  use_external_ip: false
+  node_ip: "__VPS_PUBLIC_IP__"
+
+redis:
+  address: redis:6379
+
+keys:
+  __LIVEKIT_API_KEY__: "__LIVEKIT_API_SECRET__"
+
+turn:
+  enabled: true
+  domain: "__TURN_DOMAIN__"
+  tls_port: 5349
+  udp_port: 3478
+  external_tls: false
+  cert_file: "/caddy_data/caddy/certificates/acme-v02.api.letsencrypt.org-directory/__TURN_DOMAIN__/__TURN_DOMAIN__.crt"
+  key_file: "/caddy_data/caddy/certificates/acme-v02.api.letsencrypt.org-directory/__TURN_DOMAIN__/__TURN_DOMAIN__.key"
+
+logging:
+  level: info

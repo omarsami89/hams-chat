@@ -1,0 +1,78 @@
+# Safe Hostinger VPS Docker Compose for srv1721593 (n8napp.space)
+# Binds ONLY to non-conflicting local ports (127.0.0.1:3099 & 127.0.0.1:7880)
+# so existing projects (awkaf, gmcda, crypto_scanner) and host Nginx on 80/443 remain untouched.
+
+services:
+  hams-db:
+    image: postgres:16-alpine
+    container_name: hams-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: hams
+      POSTGRES_USER: hams
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    volumes:
+      - hams_postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U hams -d hams"]
+      interval: 5s
+      timeout: 5s
+      retries: 15
+
+  hams-redis:
+    image: redis:7-alpine
+    container_name: hams-redis
+    restart: unless-stopped
+    command: ["redis-server", "--save", "60", "1", "--loglevel", "warning"]
+    volumes:
+      - hams_redis_data:/data
+
+  hams-app:
+    image: ${HAMS_IMAGE}
+    container_name: hams-app
+    restart: unless-stopped
+    depends_on:
+      hams-db:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:3099:3001"
+    environment:
+      PORT: 3001
+      APP_NAME: "همس — Hams"
+      APP_ORIGIN: "https://${APP_DOMAIN}"
+      RP_ID: "${APP_DOMAIN}"
+      DATABASE_URL: "postgresql://hams:${POSTGRES_PASSWORD}@hams-db:5432/hams"
+      JWT_SECRET: "${JWT_SECRET}"
+      ADMIN_BOOTSTRAP_TOKEN: "${ADMIN_BOOTSTRAP_TOKEN}"
+      LIVEKIT_API_KEY: "${LIVEKIT_API_KEY}"
+      LIVEKIT_API_SECRET: "${LIVEKIT_API_SECRET}"
+      LIVEKIT_PUBLIC_URL: "wss://call.${APP_DOMAIN}"
+      VAPID_SUBJECT: "mailto:admin@${APP_DOMAIN}"
+    volumes:
+      - hams_app_data:/app/data
+
+  hams-livekit:
+    image: livekit/livekit-server:latest
+    container_name: hams-livekit
+    restart: unless-stopped
+    depends_on:
+      - hams-redis
+    environment:
+      LIVEKIT_KEYS: "${LIVEKIT_API_KEY}: ${LIVEKIT_API_SECRET}"
+    command:
+      - --bind
+      - "0.0.0.0"
+      - --redis-host
+      - "hams-redis:6379"
+      - --node-ip
+      - "${VPS_PUBLIC_IP}"
+    ports:
+      - "127.0.0.1:7880:7880"
+      - "7881:7881/tcp"
+      - "3478:3478/udp"
+      - "50000-50200:50000-50200/udp"
+
+volumes:
+  hams_postgres_data:
+  hams_redis_data:
+  hams_app_data:

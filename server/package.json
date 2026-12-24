@@ -1,0 +1,24 @@
+{
+  "name": "hams-server",
+  "version": "1.0.0",
+  "type": "module",
+  "description": "Hams E2EE Private Chat & Calls Backend (Node.js + Socket.io + LiveKit + WebAuthn + Web Push)",
+  "scripts": {
+    "dev": "node --watch src/index.js",
+    "start": "node src/index.js"
+  },
+  "dependencies": {
+    "@simplewebauthn/server": "^11.0.0",
+    "cors": "^2.8.5",
+    "dotenv": "^16.4.7",
+    "express": "^4.21.2",
+    "express-rate-limit": "^7.5.0",
+    "helmet": "^8.0.0",
+    "jsonwebtoken": "^9.0.2",
+    "livekit-server-sdk": "^2.9.1",
+    "multer": "^1.4.5-lts.1",
+    "pg": "^8.13.1",
+    "socket.io": "^4.8.1",
+    "web-push": "^3.6.7"
+  }
+}

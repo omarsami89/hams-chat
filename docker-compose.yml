@@ -1,0 +1,96 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: hams
+      POSTGRES_USER: hams
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U hams -d hams"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--save", "60", "1", "--loglevel", "warning"]
+    volumes:
+      - redis_data:/data
+
+  hams-app:
+    build: .
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      PORT: 3001
+      APP_NAME: "همس — Hams"
+      APP_ORIGIN: "https://${CHAT_DOMAIN}"
+      RP_ID: "${CHAT_DOMAIN}"
+      DATABASE_URL: "postgresql://hams:${POSTGRES_PASSWORD}@postgres:5432/hams"
+      JWT_SECRET: "${JWT_SECRET}"
+      ADMIN_BOOTSTRAP_TOKEN: "${ADMIN_BOOTSTRAP_TOKEN}"
+      LIVEKIT_API_KEY: "${LIVEKIT_API_KEY}"
+      LIVEKIT_API_SECRET: "${LIVEKIT_API_SECRET}"
+      LIVEKIT_PUBLIC_URL: "wss://${CALL_DOMAIN}"
+      VAPID_SUBJECT: "mailto:${ADMIN_EMAIL}"
+    volumes:
+      - app_data:/app/data
+
+  livekit:
+    image: livekit/livekit-server:latest
+    restart: unless-stopped
+    depends_on:
+      - redis
+      - caddy
+    command: ["--config", "/etc/livekit.yaml"]
+    ports:
+      - "7881:7881/tcp"
+      - "3478:3478/udp"
+      - "50000-50200:50000-50200/udp"
+    volumes:
+      - ./deploy/livekit.yaml:/etc/livekit.yaml:ro
+      - caddy_data:/caddy_data:ro
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    depends_on:
+      - hams-app
+    ports:
+      - "80:80"
+    environment:
+      CHAT_DOMAIN: "${CHAT_DOMAIN}"
+      CALL_DOMAIN: "${CALL_DOMAIN}"
+      TURN_DOMAIN: "${TURN_DOMAIN}"
+      ADMIN_EMAIL: "${ADMIN_EMAIL}"
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+
+  # TLS SNI Router on TCP Port 443:
+  # Routes turn.yourdomain.com -> LiveKit TURN/TLS (port 5349)
+  # Routes chat.yourdomain.com & call.yourdomain.com -> Caddy HTTPS (port 8443)
+  nginx-sni:
+    image: nginx:1.27-alpine
+    restart: unless-stopped
+    depends_on:
+      - caddy
+      - livekit
+    ports:
+      - "443:443/tcp"
+    volumes:
+      - ./deploy/nginx-sni.conf:/etc/nginx/nginx.conf:ro
+
+volumes:
+  postgres_data:
+  redis_data:
+  app_data:
+  caddy_data:
+  caddy_config:
