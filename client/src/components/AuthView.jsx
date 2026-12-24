@@ -3,8 +3,6 @@ import {
   ShieldCheck,
   KeyRound,
   Fingerprint,
-  Copy,
-  Check,
   Lock,
   UserPlus,
   LogIn,
@@ -18,7 +16,6 @@ import { api, setStoredToken } from '../services/api.js';
 import {
   createEncryptedKeyBackup,
   generateIdentityKeyPair,
-  generateRecoveryCode,
   loadIdentityLocally,
   restoreEncryptedKeyBackup,
   saveIdentityLocally
@@ -37,12 +34,11 @@ export default function AuthView({ status, inviteCode, theme, onToggleTheme, onA
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [bootstrapToken, setBootstrapToken] = useState('');
-  const [recoveryCode, setRecoveryCode] = useState(() => generateRecoveryCode());
-  const [copiedRecovery, setCopiedRecovery] = useState(false);
 
-  // Recovery unlock flow (when logging in from a new device without local IndexedDB keys)
+  // Fallback unlock flow (only shown on a new device if automatic password unlock fails, e.g. Passkey login or legacy recovery key)
   const [pendingSession, setPendingSession] = useState(null);
   const [unlockPassphrase, setUnlockPassphrase] = useState('');
+  const [showUnlockPass, setShowUnlockPass] = useState(false);
 
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
@@ -65,19 +61,32 @@ export default function AuthView({ status, inviteCode, theme, onToggleTheme, onA
     }
   }, [isBootstrap, inviteCode]);
 
-  async function finalizeAuth(token, user, localIdentity = null) {
+  async function finalizeAuth(token, user, localIdentity = null, enteredPassword = '') {
     setStoredToken(token);
     const identity = localIdentity || (await loadIdentityLocally(user.id));
     if (identity) {
       onAuthenticated({ user, identity });
       return;
     }
-    // New device: needs Recovery Passphrase to decrypt the server-stored encrypted private key vault
+
+    // New device: automatically decrypt key backup using the user's password (zero extra codes!)
+    if (user.keyBackup && enteredPassword) {
+      try {
+        const restored = await restoreEncryptedKeyBackup(user.keyBackup, enteredPassword);
+        await saveIdentityLocally(user.id, restored.privateKeyJwk, restored.publicKeyJwk);
+        onAuthenticated({ user, identity: restored });
+        return;
+      } catch {
+        // Backup was protected by a different passphrase/legacy recovery key — show manual unlock screen
+      }
+    }
+
     if (user.keyBackup) {
       setPendingSession({ token, user });
       return;
     }
-    // Fallback: generate fresh local identity and back it up
+
+    // Fallback: generate fresh local identity
     const fresh = await generateIdentityKeyPair();
     await saveIdentityLocally(user.id, fresh.privateKeyJwk, fresh.publicKeyJwk);
     onAuthenticated({
@@ -92,7 +101,8 @@ export default function AuthView({ status, inviteCode, theme, onToggleTheme, onA
     setLoading(true);
     try {
       const kp = await generateIdentityKeyPair();
-      const keyBackup = await createEncryptedKeyBackup(kp.privateKeyJwk, kp.publicKeyJwk, recoveryCode);
+      const keyBackup = await createEncryptedKeyBackup(kp.privateKeyJwk, kp.publicKeyJwk, password);
+      keyBackup.mode = 'password';
       const { token, user } = await api.bootstrapAdmin({
         username,
         displayName,
@@ -102,7 +112,7 @@ export default function AuthView({ status, inviteCode, theme, onToggleTheme, onA
         keyBackup
       });
       await saveIdentityLocally(user.id, kp.privateKeyJwk, kp.publicKeyJwk);
-      await finalizeAuth(token, user, { privateKeyJwk: kp.privateKeyJwk, publicKeyJwk: kp.publicKeyJwk });
+      await finalizeAuth(token, user, { privateKeyJwk: kp.privateKeyJwk, publicKeyJwk: kp.publicKeyJwk }, password);
     } catch (err) {
       setError(err.message);
     } finally {
@@ -116,7 +126,8 @@ export default function AuthView({ status, inviteCode, theme, onToggleTheme, onA
     setLoading(true);
     try {
       const kp = await generateIdentityKeyPair();
-      const keyBackup = await createEncryptedKeyBackup(kp.privateKeyJwk, kp.publicKeyJwk, recoveryCode);
+      const keyBackup = await createEncryptedKeyBackup(kp.privateKeyJwk, kp.publicKeyJwk, password);
+      keyBackup.mode = 'password';
       const { token, user } = await api.register({
         inviteCode,
         username,
@@ -127,7 +138,7 @@ export default function AuthView({ status, inviteCode, theme, onToggleTheme, onA
       });
       await saveIdentityLocally(user.id, kp.privateKeyJwk, kp.publicKeyJwk);
       window.history.replaceState({}, '', '/');
-      await finalizeAuth(token, user, { privateKeyJwk: kp.privateKeyJwk, publicKeyJwk: kp.publicKeyJwk });
+      await finalizeAuth(token, user, { privateKeyJwk: kp.privateKeyJwk, publicKeyJwk: kp.publicKeyJwk }, password);
     } catch (err) {
       setError(err.message);
     } finally {
@@ -141,7 +152,7 @@ export default function AuthView({ status, inviteCode, theme, onToggleTheme, onA
     setLoading(true);
     try {
       const { token, user } = await api.login({ username, password });
-      await finalizeAuth(token, user);
+      await finalizeAuth(token, user, null, password);
     } catch (err) {
       setError(err.message);
     } finally {
@@ -177,16 +188,10 @@ export default function AuthView({ status, inviteCode, theme, onToggleTheme, onA
       await saveIdentityLocally(pendingSession.user.id, restored.privateKeyJwk, restored.publicKeyJwk);
       onAuthenticated({ user: pendingSession.user, identity: restored });
     } catch {
-      setError('مفتاح الاسترداد غير صحيح. تأكد من كتابته بدقة.');
+      setError('كلمة المرور أو مفتاح الاسترداد غير صحيح. تأكد من كتابته بدقة.');
     } finally {
       setLoading(false);
     }
-  }
-
-  function copyRecovery() {
-    navigator.clipboard?.writeText(recoveryCode);
-    setCopiedRecovery(true);
-    setTimeout(() => setCopiedRecovery(false), 2000);
   }
 
   if (pendingSession) {
@@ -196,8 +201,8 @@ export default function AuthView({ status, inviteCode, theme, onToggleTheme, onA
           <div className="auth-brand">
             <img src="/icon-192.png" alt="همس" />
             <div>
-              <h1>فك تشفير هويتك</h1>
-              <p>هذا جهاز جديد — أدخل مفتاح الاسترداد لاستعادة رسائلك المشفّرة</p>
+              <h1>استعادة رسائلك المشفّرة</h1>
+              <p>هذا جهاز جديد — أدخل كلمة مرور حسابك (أو مفتاح الاسترداد القديم) لفك التشفير محلياً</p>
             </div>
           </div>
 
@@ -206,16 +211,27 @@ export default function AuthView({ status, inviteCode, theme, onToggleTheme, onA
           <form className="auth-form" onSubmit={handleUnlockBackup}>
             <div className="field-group">
               <label className="field-label" htmlFor="unlock-pass">
-                مفتاح الاسترداد السري (Recovery Key)
+                كلمة المرور أو مفتاح الاسترداد
               </label>
-              <input
-                id="unlock-pass"
-                className="input ltr-input"
-                placeholder="HAMS-XXXX-XXXX-XXXX-XXXX"
-                value={unlockPassphrase}
-                onChange={(e) => setUnlockPassphrase(e.target.value)}
-                required
-              />
+              <div className="password-wrap">
+                <input
+                  id="unlock-pass"
+                  type={showUnlockPass ? 'text' : 'password'}
+                  className="input ltr-input"
+                  placeholder="••••••••"
+                  value={unlockPassphrase}
+                  onChange={(e) => setUnlockPassphrase(e.target.value)}
+                  required
+                />
+                <button
+                  type="button"
+                  className="password-toggle"
+                  onClick={() => setShowUnlockPass((v) => !v)}
+                  aria-label={showUnlockPass ? 'إخفاء' : 'إظهار'}
+                >
+                  {showUnlockPass ? <EyeOff size={18} /> : <Eye size={18} />}
+                </button>
+              </div>
             </div>
             <button id="btn-unlock-vault" className="btn btn-primary" type="submit" disabled={loading}>
               <KeyRound size={18} />
@@ -339,7 +355,7 @@ export default function AuthView({ status, inviteCode, theme, onToggleTheme, onA
             {mode === 'bootstrap' && status?.requiresBootstrapToken && (
               <div className="field-group">
                 <label className="field-label" htmlFor="bootstrap-token">
-                  رمز التهيئة الأولية (من ملف .env على الـ VPS)
+                  رمز التهيئة الأولية
                 </label>
                 <input
                   id="bootstrap-token"
@@ -404,32 +420,18 @@ export default function AuthView({ status, inviteCode, theme, onToggleTheme, onA
                   {showPassword ? <EyeOff size={18} /> : <Eye size={18} />}
                 </button>
               </div>
-            </div>
-
-            <div className="recovery-box">
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                <span className="field-label" style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
-                  <KeyRound size={15} />
-                  مفتاح استرداد التشفير (احفظه في مكان آمن)
-                </span>
-                <button type="button" className="btn-ghost" onClick={copyRecovery} style={{ padding: '4px 8px', fontSize: '0.78rem' }}>
-                  {copiedRecovery ? <Check size={14} /> : <Copy size={14} />}
-                  {copiedRecovery ? 'تم النسخ' : 'نسخ'}
-                </button>
-              </div>
-              <div className="recovery-code">{recoveryCode}</div>
-              <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>
-                يُستخدم لتشفير نسخة احتياطية من مفاتيحك؛ بدونه لا يمكن للسيرفر استعادة رسائلك على جهاز جديد.
+              <span style={{ fontSize: '0.76rem', color: 'var(--text-muted)' }}>
+                تُستخدم كلمة مرورك تلقائياً لتشفير هويتك واستعادة رسائلك على أي جهاز جديد — لا حاجة لحفظ رموز إضافية.
               </span>
             </div>
 
             <button id="btn-submit-register" className="btn btn-primary" type="submit" disabled={loading}>
               <Lock size={18} />
               {loading
-                ? 'جارٍ توليد مفاتيح التشفير...'
+                ? 'جارٍ إعداد التشفير وإنشاء الحساب...'
                 : mode === 'bootstrap'
                   ? 'إنشاء حساب الأدمن وبدء همس'
-                  : 'توليد الهوية المشفّرة والانضمام'}
+                  : 'إنشاء الحساب والانضمام'}
             </button>
           </form>
         )}
@@ -437,7 +439,7 @@ export default function AuthView({ status, inviteCode, theme, onToggleTheme, onA
         <div className="auth-footer">
           <span style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
             <ShieldCheck size={15} color="var(--accent)" />
-            تشفير كامل E2EE داخل جهازك
+            تشفير كامل E2EE تلقائي داخل جهازك
           </span>
           {mode === 'register' && !isBootstrap && (
             <button

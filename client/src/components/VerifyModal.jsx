@@ -1,13 +1,9 @@
 import React, { useEffect, useState } from 'react';
 import QRCode from 'qrcode';
-import { ShieldCheck, Fingerprint, KeyRound, Trash2, X, Copy, Check } from 'lucide-react';
+import { ShieldCheck, Fingerprint, KeyRound, Trash2, X, Eye, EyeOff } from 'lucide-react';
 import { startRegistration } from '@simplewebauthn/browser';
 import { api } from '../services/api.js';
-import {
-  computeSafetyNumber,
-  createEncryptedKeyBackup,
-  generateRecoveryCode
-} from '../crypto/e2ee.js';
+import { computeSafetyNumber, createEncryptedKeyBackup } from '../crypto/e2ee.js';
 
 export default function VerifyModal({ mode, currentUser, identity, peerUser, room, onClose }) {
   const [safetyNumber, setSafetyNumber] = useState('');
@@ -15,8 +11,8 @@ export default function VerifyModal({ mode, currentUser, identity, peerUser, roo
 
   // Security settings state
   const [passkeys, setPasskeys] = useState([]);
-  const [newRecovery, setNewRecovery] = useState('');
-  const [copied, setCopied] = useState(false);
+  const [backupPassword, setBackupPassword] = useState('');
+  const [showBackupPass, setShowBackupPass] = useState(false);
   const [statusMsg, setStatusMsg] = useState('');
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
@@ -66,16 +62,21 @@ export default function VerifyModal({ mode, currentUser, identity, peerUser, roo
     setPasskeys((prev) => prev.filter((p) => p.id !== id));
   }
 
-  async function handleRotateBackup() {
+  async function handleSyncBackupPassword(e) {
+    e.preventDefault();
+    if (backupPassword.length < 8) {
+      setError('يرجى إدخال كلمة مرور لا تقل عن 8 أحرف');
+      return;
+    }
     setError('');
     setStatusMsg('');
     setLoading(true);
     try {
-      const code = generateRecoveryCode();
-      const keyBackup = await createEncryptedKeyBackup(identity.privateKeyJwk, identity.publicKeyJwk, code);
+      const keyBackup = await createEncryptedKeyBackup(identity.privateKeyJwk, identity.publicKeyJwk, backupPassword);
+      keyBackup.mode = 'password';
       await api.updateKeyBackup({ keyBackup });
-      setNewRecovery(code);
-      setStatusMsg('تم تحديث النسخة الاحتياطية المشفّرة لمفاتيحك. احفظ الرمز الجديد الآن!');
+      setBackupPassword('');
+      setStatusMsg('تم ربط النسخة الاحتياطية المشفّرة لمفاتيحك بكلمة مرورك بنجاح! ستستعيد محادثاتك تلقائياً عند الدخول من أي جهاز جديد.');
     } catch (err) {
       setError(err.message);
     } finally {
@@ -89,7 +90,7 @@ export default function VerifyModal({ mode, currentUser, identity, peerUser, roo
         <div className="modal-header">
           <h3>
             <ShieldCheck size={19} color="var(--accent)" />
-            {mode === 'verify' ? 'التحقق من التشفير والهوية (E2EE)' : 'الأمان والبصمة ومفتاح الاسترداد'}
+            {mode === 'verify' ? 'التحقق من التشفير والهوية (E2EE)' : 'الأمان والبصمة (Passkeys)'}
           </h3>
           <button type="button" className="icon-btn" onClick={onClose} aria-label="إغلاق">
             <X size={18} />
@@ -187,35 +188,35 @@ export default function VerifyModal({ mode, currentUser, identity, peerUser, roo
                 )}
               </div>
 
-              <div className="field-group">
-                <span className="field-label">النسخة الاحتياطية المشفّرة لمفتاح هويتك</span>
-                <button
-                  type="button"
-                  className="btn btn-secondary"
-                  onClick={handleRotateBackup}
-                  disabled={loading}
-                >
+              <form className="field-group" onSubmit={handleSyncBackupPassword}>
+                <label className="field-label" htmlFor="sync-backup-pass">
+                  ربط استعادة التشفير التلقائي بكلمة مرور حسابك
+                </label>
+                <div className="password-wrap">
+                  <input
+                    id="sync-backup-pass"
+                    type={showBackupPass ? 'text' : 'password'}
+                    className="input ltr-input"
+                    placeholder="أدخل كلمة مرور حسابك..."
+                    value={backupPassword}
+                    onChange={(e) => setBackupPassword(e.target.value)}
+                    minLength={8}
+                    required
+                  />
+                  <button
+                    type="button"
+                    className="password-toggle"
+                    onClick={() => setShowBackupPass((v) => !v)}
+                    aria-label={showBackupPass ? 'إخفاء' : 'إظهار'}
+                  >
+                    {showBackupPass ? <EyeOff size={18} /> : <Eye size={18} />}
+                  </button>
+                </div>
+                <button type="submit" className="btn btn-secondary" disabled={loading}>
                   <KeyRound size={16} />
-                  توليد مفتاح استرداد جديد وتحديث النسخة المشفّرة
+                  {loading ? 'جارٍ التحديث...' : 'حفظ ومزامنة النسخة المشفّرة بكلمة المرور'}
                 </button>
-                {newRecovery && (
-                  <div className="recovery-box">
-                    <div className="recovery-code">{newRecovery}</div>
-                    <button
-                      type="button"
-                      className="btn btn-ghost"
-                      onClick={() => {
-                        navigator.clipboard?.writeText(newRecovery);
-                        setCopied(true);
-                        setTimeout(() => setCopied(false), 2000);
-                      }}
-                    >
-                      {copied ? <Check size={15} /> : <Copy size={15} />}
-                      {copied ? 'تم النسخ' : 'نسخ مفتاح الاسترداد'}
-                    </button>
-                  </div>
-                )}
-              </div>
+              </form>
             </>
           )}
         </div>
