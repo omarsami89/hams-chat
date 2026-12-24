@@ -9,7 +9,9 @@ import {
   UserPlus,
   LogIn,
   Moon,
-  Sun
+  Sun,
+  Eye,
+  EyeOff
 } from 'lucide-react';
 import { startAuthentication } from '@simplewebauthn/browser';
 import { api, setStoredToken } from '../services/api.js';
@@ -33,6 +35,7 @@ export default function AuthView({ status, inviteCode, theme, onToggleTheme, onA
   const [username, setUsername] = useState('');
   const [displayName, setDisplayName] = useState('');
   const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [bootstrapToken, setBootstrapToken] = useState('');
   const [recoveryCode, setRecoveryCode] = useState(() => generateRecoveryCode());
   const [copiedRecovery, setCopiedRecovery] = useState(false);
@@ -290,16 +293,27 @@ export default function AuthView({ status, inviteCode, theme, onToggleTheme, onA
               <label className="field-label" htmlFor="login-password">
                 كلمة المرور
               </label>
-              <input
-                id="login-password"
-                type="password"
-                className="input ltr-input"
-                placeholder="••••••••"
-                autoComplete="current-password"
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                required
-              />
+              <div className="password-wrap">
+                <input
+                  id="login-password"
+                  type={showPassword ? 'text' : 'password'}
+                  className="input ltr-input"
+                  placeholder="••••••••"
+                  autoComplete="current-password"
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  required
+                />
+                <button
+                  type="button"
+                  className="password-toggle"
+                  onClick={() => setShowPassword((v) => !v)}
+                  aria-label={showPassword ? 'إخفاء كلمة المرور' : 'إظهار كلمة المرور'}
+                  title={showPassword ? 'إخفاء كلمة المرور' : 'إظهار كلمة المرور'}
+                >
+                  {showPassword ? <EyeOff size={18} /> : <Eye size={18} />}
+                </button>
+              </div>
             </div>
 
             <button id="btn-login" className="btn btn-primary" type="submit" disabled={loading}>
@@ -369,16 +383,27 @@ export default function AuthView({ status, inviteCode, theme, onToggleTheme, onA
               <label className="field-label" htmlFor="reg-password">
                 كلمة المرور (8 أحرف على الأقل)
               </label>
-              <input
-                id="reg-password"
-                type="password"
-                className="input ltr-input"
-                placeholder="••••••••"
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                minLength={8}
-                required
-              />
+              <div className="password-wrap">
+                <input
+                  id="reg-password"
+                  type={showPassword ? 'text' : 'password'}
+                  className="input ltr-input"
+                  placeholder="••••••••"
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  minLength={8}
+                  required
+                />
+                <button
+                  type="button"
+                  className="password-toggle"
+                  onClick={() => setShowPassword((v) => !v)}
+                  aria-label={showPassword ? 'إخفاء كلمة المرور' : 'إظهار كلمة المرور'}
+                  title={showPassword ? 'إخفاء كلمة المرور' : 'إظهار كلمة المرور'}
+                >
+                  {showPassword ? <EyeOff size={18} /> : <Eye size={18} />}
+                </button>
+              </div>
             </div>
 
             <div className="recovery-box">
