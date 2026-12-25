@@ -13,7 +13,7 @@ import { initPush } from './push.js';
 import { createAuthRouter, verifyToken } from './auth.js';
 import { createAdminRouter } from './invites.js';
 import { createRoomsRouter } from './rooms.js';
-import { createCallsRouter, removeUserFromAllCalls } from './calls.js';
+import { createCallsRouter, removeParticipantFromCall, removeUserFromAllCalls } from './calls.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT || 3001);
@@ -139,6 +139,7 @@ async function main() {
         userId,
         displayName: socket.user.display_name
       });
+      removeParticipantFromCall(io, roomId, userId, socket.user.display_name);
     });
 
     socket.on('disconnect', async () => {

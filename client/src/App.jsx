@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { api, getStoredToken, setStoredToken } from './services/api.js';
 import { connectSocket, disconnectSocket, getSocket } from './services/socket.js';
-import { primeAudioEngine } from './services/ringtone.js';
+import { primeAudioEngine, stopAllTones } from './services/ringtone.js';
 import {
   base64ToBytes,
   decryptMessagePayload,
@@ -240,7 +240,13 @@ export default function App() {
 
       socket.on('call:ended', ({ roomId }) => {
         setRooms((prev) => prev.map((r) => (r.id === roomId ? { ...r, activeCall: null } : r)));
-        setIncomingCall((cur) => (cur?.call?.roomId === roomId ? null : cur));
+        setIncomingCall((cur) => {
+          if (cur?.call?.roomId === roomId) {
+            stopAllTones();
+            return null;
+          }
+          return cur;
+        });
       });
     }
 

@@ -103,12 +103,17 @@ export function createCallsRouter(io) {
       return res.status(403).json({ error: 'لست عضواً في هذه المحادثة' });
     }
 
+    const members = await queryAll('SELECT user_id FROM room_members WHERE room_id = $1', [roomId]);
+    const memberIds = members.map((m) => m.user_id);
+
     let call = activeCalls.get(roomId);
     const isNew = !call;
     if (!call) {
       call = {
         callId: `${roomId}-${Date.now()}`,
         roomId,
+        roomType: room.type,
+        memberIds,
         type: callType,
         startedBy: req.user.id,
         startedAt: new Date().toISOString(),
@@ -125,22 +130,26 @@ export function createCallsRouter(io) {
     });
 
     const payload = serializeActiveCall(call);
-    const members = await queryAll('SELECT user_id FROM room_members WHERE room_id = $1', [roomId]);
-    const otherIds = members.map((m) => m.user_id).filter((id) => id !== req.user.id);
+    const otherIds = memberIds.filter((id) => id !== req.user.id);
 
-    for (const uid of otherIds) {
-      io.to(`user:${uid}`).emit('call:incoming', {
-        call: payload,
-        roomName: room.type === 'group' ? room.name : req.user.display_name,
-        roomType: room.type,
-        caller: {
-          id: req.user.id,
-          displayName: req.user.display_name,
-          avatarColor: req.user.avatar_color
-        }
-      });
+    if (isNew) {
+      for (const uid of otherIds) {
+        io.to(`user:${uid}`).emit('call:incoming', {
+          call: payload,
+          roomName: room.type === 'group' ? room.name : req.user.display_name,
+          roomType: room.type,
+          caller: {
+            id: req.user.id,
+            displayName: req.user.display_name,
+            avatarColor: req.user.avatar_color
+          }
+        });
+      }
     }
-    io.to(`room:${roomId}`).emit('call:updated', { call: payload });
+
+    for (const uid of memberIds) {
+      io.to(`user:${uid}`).emit('call:updated', { call: payload });
+    }
 
     if (isNew && otherIds.length) {
       sendPushToUsers(otherIds, {
@@ -158,22 +167,32 @@ export function createCallsRouter(io) {
   // Leave active call
   router.post('/:roomId/leave', async (req, res) => {
     const { roomId } = req.params;
-    removeParticipantFromCall(io, roomId, req.user.id);
+    removeParticipantFromCall(io, roomId, req.user.id, req.user.display_name);
     res.json({ ok: true });
   });
 
   return router;
 }
 
-export function removeParticipantFromCall(io, roomId, userId) {
+export function removeParticipantFromCall(io, roomId, userId, endedByName = null) {
   const call = activeCalls.get(roomId);
   if (!call) return;
   call.participants.delete(userId);
-  if (call.participants.size === 0) {
+
+  // In a 1-to-1 (DM) call, when either participant hangs up, terminate the call for both immediately
+  if (call.roomType === 'dm' || call.participants.size === 0) {
     activeCalls.delete(roomId);
-    io.to(`room:${roomId}`).emit('call:ended', { roomId });
+    const endPayload = { roomId, endedBy: userId, endedByName };
+    io.to(`room:${roomId}`).emit('call:ended', endPayload);
+    for (const uid of call.memberIds || []) {
+      io.to(`user:${uid}`).emit('call:ended', endPayload);
+    }
   } else {
-    io.to(`room:${roomId}`).emit('call:updated', { call: serializeActiveCall(call) });
+    const updatedPayload = { call: serializeActiveCall(call) };
+    io.to(`room:${roomId}`).emit('call:updated', updatedPayload);
+    for (const uid of call.memberIds || []) {
+      io.to(`user:${uid}`).emit('call:updated', updatedPayload);
+    }
   }
 }
 

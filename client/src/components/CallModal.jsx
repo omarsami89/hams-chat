@@ -95,19 +95,35 @@ export default function CallModal({ room, callType, currentUser, roomKey, onClos
 
   useEffect(() => {
     let cancelled = false;
+    let closedOnce = false;
     const socket = getSocket();
+
+    const safeClose = (msg) => {
+      if (closedOnce || cancelled) return;
+      closedOnce = true;
+      stopAllTones();
+      if (msg) setStatus(msg);
+      lkRoomRef.current?.disconnect();
+      setTimeout(() => {
+        if (!cancelled) onClose();
+      }, 650);
+    };
 
     const onDeclined = ({ roomId: declinedRoomId, displayName }) => {
       if (declinedRoomId !== room.id) return;
       if (room.type === 'dm') {
-        stopAllTones();
-        setStatus(`رفض ${displayName || 'الطرف الآخر'} المكالمة`);
-        setTimeout(() => {
-          if (!cancelled) onClose();
-        }, 1600);
+        safeClose(`رفض ${displayName || 'الطرف الآخر'} المكالمة`);
       }
     };
+
+    const onCallEnded = ({ roomId: endedRoomId, endedBy }) => {
+      if (endedRoomId !== room.id) return;
+      if (endedBy && endedBy === currentUser.id) return;
+      safeClose('أنهى الطرف الآخر المكالمة');
+    };
+
     socket?.on('call:declined', onDeclined);
+    socket?.on('call:ended', onCallEnded);
 
     async function startCall() {
       try {
@@ -187,7 +203,7 @@ export default function CallModal({ room, callType, currentUser, roomKey, onClos
         if (lkRoom.remoteParticipants.size > 0) {
           stopAllTones();
           setStatus(`متصل • ${lkRoom.remoteParticipants.size + 1} مشاركين في المكالمة`);
-        } else {
+        } else if (!closedOnce) {
           startOutgoingRingback();
           setStatus('يرن الآن • بانتظار الرد...');
         }
@@ -195,7 +211,13 @@ export default function CallModal({ room, callType, currentUser, roomKey, onClos
 
       lkRoom
         .on(RoomEvent.ParticipantConnected, syncParticipants)
-        .on(RoomEvent.ParticipantDisconnected, syncParticipants)
+        .on(RoomEvent.ParticipantDisconnected, () => {
+          if (room.type === 'dm') {
+            safeClose('أنهى الطرف الآخر المكالمة');
+            return;
+          }
+          syncParticipants();
+        })
         .on(RoomEvent.TrackSubscribed, syncParticipants)
         .on(RoomEvent.TrackUnsubscribed, syncParticipants)
         .on(RoomEvent.LocalTrackPublished, syncParticipants)
@@ -360,6 +382,7 @@ export default function CallModal({ room, callType, currentUser, roomKey, onClos
       cancelled = true;
       stopAllTones();
       socket?.off('call:declined', onDeclined);
+      socket?.off('call:ended', onCallEnded);
       lkRoomRef.current?.disconnect();
       localStreamRef.current?.getTracks().forEach((t) => t.stop());
       peersRef.current.forEach((pc) => pc.close());
