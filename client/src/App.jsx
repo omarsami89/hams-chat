@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Phone, Video, PhoneOff } from 'lucide-react';
 import { api, getStoredToken, setStoredToken } from './services/api.js';
 import { connectSocket, disconnectSocket, getSocket } from './services/socket.js';
+import { primeAudioEngine } from './services/ringtone.js';
 import {
   base64ToBytes,
   decryptMessagePayload,
@@ -15,6 +15,7 @@ import AuthView from './components/AuthView.jsx';
 import Sidebar from './components/Sidebar.jsx';
 import ChatArea from './components/ChatArea.jsx';
 import CallModal from './components/CallModal.jsx';
+import IncomingCallScreen from './components/IncomingCallScreen.jsx';
 import AdminInvitesModal from './components/AdminInvitesModal.jsx';
 import NewChatModal from './components/NewChatModal.jsx';
 import VerifyModal from './components/VerifyModal.jsx';
@@ -50,6 +51,10 @@ export default function App() {
   // Cache unwrapped AES-GCM CryptoKeys in memory per roomId
   const roomKeysRef = useRef(new Map());
   const privateKeyRef = useRef(null);
+
+  useEffect(() => {
+    primeAudioEngine();
+  }, []);
 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
@@ -375,51 +380,24 @@ export default function App() {
         />
       </div>
 
-      {/* Incoming Call Ring Overlay */}
+      {/* Full-Screen WhatsApp-Style Incoming Call Screen */}
       {incomingCall && !activeCall && (
-        <div className="incoming-call-card" role="alert">
-          <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-            <div className="avatar" style={{ background: incomingCall.caller?.avatarColor || '#0f5c4d' }}>
-              {(incomingCall.caller?.displayName || 'م').slice(0, 2)}
-            </div>
-            <div>
-              <div style={{ fontWeight: 700, fontSize: '0.95rem' }}>{incomingCall.roomName}</div>
-              <div style={{ fontSize: '0.8rem', opacity: 0.8 }}>
-                مكالمة {incomingCall.call.type === 'video' ? 'فيديو' : 'صوتية'} مشفّرة واردة...
-              </div>
-            </div>
-          </div>
-          <div style={{ display: 'flex', gap: 8 }}>
-            <button
-              type="button"
-              className="call-ctrl-btn"
-              style={{ width: 42, height: 42, background: 'var(--success)' }}
-              onClick={() => {
-                const targetRoom = rooms.find((r) => r.id === incomingCall.call.roomId);
-                if (targetRoom) {
-                  setSelectedRoomId(targetRoom.id);
-                  setActiveCall({ room: targetRoom, type: incomingCall.call.type });
-                }
-                setIncomingCall(null);
-              }}
-              title="قبول"
-            >
-              {incomingCall.call.type === 'video' ? <Video size={18} /> : <Phone size={18} />}
-            </button>
-            <button
-              type="button"
-              className="call-ctrl-btn end"
-              style={{ width: 42, height: 42 }}
-              onClick={() => {
-                getSocket()?.emit('call:decline', { roomId: incomingCall.call.roomId });
-                setIncomingCall(null);
-              }}
-              title="رفض"
-            >
-              <PhoneOff size={18} />
-            </button>
-          </div>
-        </div>
+        <IncomingCallScreen
+          incomingCall={incomingCall}
+          onAccept={async () => {
+            const targetRoom = rooms.find((r) => r.id === incomingCall.call.roomId);
+            if (targetRoom) {
+              await ensureRoomKey(targetRoom);
+              setSelectedRoomId(targetRoom.id);
+              setActiveCall({ room: targetRoom, type: incomingCall.call.type });
+            }
+            setIncomingCall(null);
+          }}
+          onDecline={() => {
+            getSocket()?.emit('call:decline', { roomId: incomingCall.call.roomId });
+            setIncomingCall(null);
+          }}
+        />
       )}
 
       {/* Active Call Stage */}

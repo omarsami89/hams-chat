@@ -21,6 +21,7 @@ import E2EEWorker from 'livekit-client/e2ee-worker?worker';
 import { api } from '../services/api.js';
 import { getSocket } from '../services/socket.js';
 import { deriveCallE2eeKey } from '../crypto/e2ee.js';
+import { startOutgoingRingback, stopAllTones } from '../services/ringtone.js';
 import { getRoomDisplay } from './Sidebar.jsx';
 
 function MediaTile({ participant, isLocal }) {
@@ -71,7 +72,7 @@ function MediaTile({ participant, isLocal }) {
 }
 
 export default function CallModal({ room, callType, currentUser, roomKey, onClose }) {
-  const [status, setStatus] = useState('جارٍ تأسيس الاتصال المشفّر...');
+  const [status, setStatus] = useState('جارٍ الاتصال المشفّر...');
   const [engineLabel, setEngineLabel] = useState('E2EE');
   const [micOn, setMicOn] = useState(true);
   const [camOn, setCamOn] = useState(callType === 'video');
@@ -94,6 +95,19 @@ export default function CallModal({ room, callType, currentUser, roomKey, onClos
 
   useEffect(() => {
     let cancelled = false;
+    const socket = getSocket();
+
+    const onDeclined = ({ roomId: declinedRoomId, displayName }) => {
+      if (declinedRoomId !== room.id) return;
+      if (room.type === 'dm') {
+        stopAllTones();
+        setStatus(`رفض ${displayName || 'الطرف الآخر'} المكالمة`);
+        setTimeout(() => {
+          if (!cancelled) onClose();
+        }, 1600);
+      }
+    };
+    socket?.on('call:declined', onDeclined);
 
     async function startCall() {
       try {
@@ -107,6 +121,7 @@ export default function CallModal({ room, callType, currentUser, roomKey, onClos
           await startP2PFallback(tokenData);
         }
       } catch (err) {
+        stopAllTones();
         if (!cancelled) {
           setError(err.message || 'تعذر بدء المكالمة. تأكد من السماح للميكروفون والكاميرا.');
         }
@@ -169,11 +184,13 @@ export default function CallModal({ room, callType, currentUser, roomKey, onClos
           });
         }
         setTiles(list);
-        setStatus(
-          lkRoom.remoteParticipants.size > 0
-            ? `متصل • ${lkRoom.remoteParticipants.size + 1} مشاركين في المكالمة`
-            : 'متصل • بانتظار انضمام الطرف الآخر...'
-        );
+        if (lkRoom.remoteParticipants.size > 0) {
+          stopAllTones();
+          setStatus(`متصل • ${lkRoom.remoteParticipants.size + 1} مشاركين في المكالمة`);
+        } else {
+          startOutgoingRingback();
+          setStatus('يرن الآن • بانتظار الرد...');
+        }
       };
 
       lkRoom
@@ -341,6 +358,8 @@ export default function CallModal({ room, callType, currentUser, roomKey, onClos
 
     return () => {
       cancelled = true;
+      stopAllTones();
+      socket?.off('call:declined', onDeclined);
       lkRoomRef.current?.disconnect();
       localStreamRef.current?.getTracks().forEach((t) => t.stop());
       peersRef.current.forEach((pc) => pc.close());
