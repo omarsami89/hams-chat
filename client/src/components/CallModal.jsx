@@ -7,9 +7,16 @@ import {
   PhoneOff,
   MonitorUp,
   Lock,
-  ShieldCheck
+  ShieldCheck,
+  Volume2
 } from 'lucide-react';
-import { ExternalE2EEKeyProvider, Room, RoomEvent, Track } from 'livekit-client';
+import {
+  ExternalE2EEKeyProvider,
+  Room,
+  RoomEvent,
+  Track,
+  isE2EESupported
+} from 'livekit-client';
 import E2EEWorker from 'livekit-client/e2ee-worker?worker';
 import { api } from '../services/api.js';
 import { getSocket } from '../services/socket.js';
@@ -21,23 +28,27 @@ function MediaTile({ participant, isLocal }) {
   const audioRef = useRef(null);
 
   useEffect(() => {
-    if (participant.videoTrack && videoRef.current) {
+    const el = videoRef.current;
+    if (participant.videoTrack && el) {
       if (typeof participant.videoTrack.attach === 'function') {
-        participant.videoTrack.attach(videoRef.current);
-        return () => participant.videoTrack.detach(videoRef.current);
+        participant.videoTrack.attach(el);
+        return () => participant.videoTrack.detach(el);
       } else if (participant.videoTrack instanceof MediaStream) {
-        videoRef.current.srcObject = participant.videoTrack;
+        el.srcObject = participant.videoTrack;
       }
     }
   }, [participant.videoTrack]);
 
   useEffect(() => {
-    if (!isLocal && participant.audioTrack && audioRef.current) {
+    const el = audioRef.current;
+    if (!isLocal && participant.audioTrack && el) {
       if (typeof participant.audioTrack.attach === 'function') {
-        participant.audioTrack.attach(audioRef.current);
-        return () => participant.audioTrack.detach(audioRef.current);
+        participant.audioTrack.attach(el);
+        el.play?.().catch(() => {});
+        return () => participant.audioTrack.detach(el);
       } else if (participant.audioTrack instanceof MediaStream) {
-        audioRef.current.srcObject = participant.audioTrack;
+        el.srcObject = participant.audioTrack;
+        el.play?.().catch(() => {});
       }
     }
   }, [participant.audioTrack, isLocal]);
@@ -65,6 +76,7 @@ export default function CallModal({ room, callType, currentUser, roomKey, onClos
   const [micOn, setMicOn] = useState(true);
   const [camOn, setCamOn] = useState(callType === 'video');
   const [screenOn, setScreenOn] = useState(false);
+  const [audioBlocked, setAudioBlocked] = useState(false);
   const [elapsed, setElapsed] = useState(0);
   const [tiles, setTiles] = useState([]);
   const [error, setError] = useState('');
@@ -102,19 +114,29 @@ export default function CallModal({ room, callType, currentUser, roomKey, onClos
     }
 
     async function startLiveKitE2EE(tokenData) {
-      setEngineLabel('LiveKit E2EE (AES-GCM)');
-      const keyProvider = new ExternalE2EEKeyProvider();
-      const callKey = await deriveCallE2eeKey(roomKey, room.id);
-      await keyProvider.setKey(callKey);
-
-      const lkRoom = new Room({
+      const canE2EE = isE2EESupported();
+      let roomOpts = {
         adaptiveStream: true,
-        dynacast: true,
-        e2ee: {
-          keyProvider,
-          worker: new E2EEWorker()
-        }
-      });
+        dynacast: true
+      };
+
+      if (canE2EE) {
+        setEngineLabel('LiveKit E2EE (AES-GCM)');
+        const keyProvider = new ExternalE2EEKeyProvider();
+        const callKey = await deriveCallE2eeKey(roomKey, room.id);
+        await keyProvider.setKey(callKey);
+        roomOpts = {
+          ...roomOpts,
+          e2ee: {
+            keyProvider,
+            worker: new E2EEWorker()
+          }
+        };
+      } else {
+        setEngineLabel('LiveKit DTLS-SRTP');
+      }
+
+      const lkRoom = new Room(roomOpts);
 
       const syncParticipants = () => {
         const list = [];
@@ -133,17 +155,25 @@ export default function CallModal({ room, callType, currentUser, roomKey, onClos
         for (const p of lkRoom.remoteParticipants.values()) {
           const cam = p.getTrackPublication(Track.Source.Camera)?.track;
           const scr = p.getTrackPublication(Track.Source.ScreenShare)?.track;
-          const aud = p.getTrackPublication(Track.Source.Microphone)?.track;
+          const audPub =
+            p.getTrackPublication(Track.Source.Microphone) ||
+            Array.from(p.audioTrackPublications.values())[0];
+          const aud = audPub?.track || null;
           list.push({
             id: p.identity,
             name: p.name || p.identity,
             isLocal: false,
             videoTrack: scr || cam || null,
-            audioTrack: aud || null,
+            audioTrack: aud,
             hasVideo: Boolean(scr || cam)
           });
         }
         setTiles(list);
+        setStatus(
+          lkRoom.remoteParticipants.size > 0
+            ? `متصل • ${lkRoom.remoteParticipants.size + 1} مشاركين في المكالمة`
+            : 'متصل • بانتظار انضمام الطرف الآخر...'
+        );
       };
 
       lkRoom
@@ -154,17 +184,42 @@ export default function CallModal({ room, callType, currentUser, roomKey, onClos
         .on(RoomEvent.LocalTrackPublished, syncParticipants)
         .on(RoomEvent.LocalTrackUnpublished, syncParticipants)
         .on(RoomEvent.TrackMuted, syncParticipants)
-        .on(RoomEvent.TrackUnmuted, syncParticipants);
+        .on(RoomEvent.TrackUnmuted, syncParticipants)
+        .on(RoomEvent.AudioPlaybackStatusChanged, () => {
+          setAudioBlocked(!lkRoom.canPlaybackAudio);
+        })
+        .on(RoomEvent.Reconnecting, () => setStatus('جارٍ إعادة الاتصال...'))
+        .on(RoomEvent.Reconnected, () => syncParticipants());
 
       await lkRoom.connect(tokenData.url, tokenData.token);
-      await lkRoom.setE2EEEnabled(true);
-      await lkRoom.localParticipant.setMicrophoneEnabled(true);
+      if (canE2EE) {
+        await lkRoom.setE2EEEnabled(true);
+      }
+
+      // Unlock mobile audio playback
+      try {
+        await lkRoom.startAudio();
+      } catch {
+        setAudioBlocked(true);
+      }
+      setAudioBlocked(!lkRoom.canPlaybackAudio);
+
+      try {
+        await lkRoom.localParticipant.setMicrophoneEnabled(true);
+      } catch {
+        setMicOn(false);
+        setError('يرجى السماح للمتصفح بالوصول إلى الميكروفون ثم اضغط زر المايك.');
+      }
+
       if (callType === 'video') {
-        await lkRoom.localParticipant.setCameraEnabled(true);
+        try {
+          await lkRoom.localParticipant.setCameraEnabled(true);
+        } catch {
+          setCamOn(false);
+        }
       }
 
       lkRoomRef.current = lkRoom;
-      setStatus('متصل • مكالمة مشفّرة بالكامل');
       syncParticipants();
     }
 
@@ -178,7 +233,6 @@ export default function CallModal({ room, callType, currentUser, roomKey, onClos
           video: callType === 'video'
         });
       } catch {
-        // Headless or no-media device fallback
         stream = new MediaStream();
         setMicOn(false);
         setCamOn(false);
@@ -296,6 +350,16 @@ export default function CallModal({ room, callType, currentUser, roomKey, onClos
     };
   }, [room.id, callType]);
 
+  async function unlockAudio() {
+    if (!lkRoomRef.current) return;
+    try {
+      await lkRoomRef.current.startAudio();
+      setAudioBlocked(false);
+    } catch {
+      // ignore
+    }
+  }
+
   async function toggleMic() {
     const next = !micOn;
     setMicOn(next);
@@ -346,6 +410,15 @@ export default function CallModal({ room, callType, currentUser, roomKey, onClos
           {engineLabel}
         </span>
       </div>
+
+      {audioBlocked && (
+        <div style={{ padding: '10px 18px', background: 'rgba(15, 118, 110, 0.35)', textAlign: 'center' }}>
+          <button type="button" className="btn btn-primary" onClick={unlockAudio}>
+            <Volume2 size={18} />
+            اضغط هنا لتشغيل الصوت (مطلوب على المتصفح)
+          </button>
+        </div>
+      )}
 
       <div className="call-grid">
         {tiles.length === 0 ? (
