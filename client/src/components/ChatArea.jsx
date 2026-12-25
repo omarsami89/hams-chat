@@ -6,7 +6,7 @@ import {
   Send,
   Paperclip,
   Mic,
-  Square,
+  Trash2,
   ArrowRight,
   Lock,
   FileText,
@@ -128,6 +128,8 @@ export default function ChatArea({
   const mediaRecorderRef = useRef(null);
   const recordChunksRef = useRef([]);
   const recordTimerRef = useRef(null);
+  const recordSecondsRef = useRef(0);
+  const cancelRecordRef = useRef(false);
   const typingTimeoutRef = useRef(null);
 
   useEffect(() => {
@@ -214,14 +216,8 @@ export default function ChatArea({
     }
   }
 
-  async function toggleVoiceRecord() {
-    if (recording) {
-      mediaRecorderRef.current?.stop();
-      setRecording(false);
-      clearInterval(recordTimerRef.current);
-      return;
-    }
-
+  async function startVoiceRecord() {
+    if (recording || !hasRoomKey || sending) return;
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
       const mimeType = MediaRecorder.isTypeSupported('audio/webm;codecs=opus')
@@ -229,13 +225,24 @@ export default function ChatArea({
         : 'audio/mp4';
       const recorder = new MediaRecorder(stream, { mimeType });
       recordChunksRef.current = [];
+      cancelRecordRef.current = false;
+      recordSecondsRef.current = 0;
+
       recorder.ondataavailable = (ev) => {
         if (ev.data.size > 0) recordChunksRef.current.push(ev.data);
       };
       recorder.onstop = async () => {
         stream.getTracks().forEach((t) => t.stop());
+        if (cancelRecordRef.current) {
+          recordChunksRef.current = [];
+          setRecordSeconds(0);
+          return;
+        }
         const audioBlob = new Blob(recordChunksRef.current, { type: mimeType });
-        if (audioBlob.size < 400) return;
+        if (audioBlob.size < 400) {
+          setRecordSeconds(0);
+          return;
+        }
         setSending(true);
         try {
           const buf = await audioBlob.arrayBuffer();
@@ -250,7 +257,7 @@ export default function ChatArea({
                 fileIv,
                 mimeType,
                 size: audioBlob.size,
-                duration: recordSeconds
+                duration: recordSecondsRef.current
               }
             },
             'voice'
@@ -265,10 +272,29 @@ export default function ChatArea({
       recorder.start();
       setRecordSeconds(0);
       setRecording(true);
-      recordTimerRef.current = setInterval(() => setRecordSeconds((s) => s + 1), 1000);
+      recordTimerRef.current = setInterval(() => {
+        recordSecondsRef.current += 1;
+        setRecordSeconds(recordSecondsRef.current);
+      }, 1000);
     } catch {
       alert('يرجى السماح بالوصول إلى الميكروفون لتسجيل رسالة صوتية مشفّرة.');
     }
+  }
+
+  function sendVoiceRecord() {
+    if (!recording) return;
+    cancelRecordRef.current = false;
+    clearInterval(recordTimerRef.current);
+    setRecording(false);
+    mediaRecorderRef.current?.stop();
+  }
+
+  function cancelVoiceRecord() {
+    if (!recording) return;
+    cancelRecordRef.current = true;
+    clearInterval(recordTimerRef.current);
+    setRecording(false);
+    mediaRecorderRef.current?.stop();
   }
 
   return (
@@ -392,48 +418,86 @@ export default function ChatArea({
 
       <form className="composer" onSubmit={handleSendText}>
         <input ref={fileInputRef} type="file" hidden onChange={handleFileSelect} />
-        <button
-          type="button"
-          className="icon-btn"
-          onClick={() => fileInputRef.current?.click()}
-          disabled={!hasRoomKey || sending}
-          title="إرسال ملف أو صورة مشفّرة"
-        >
-          <Paperclip size={19} />
-        </button>
 
-        <textarea
-          id="composer-input"
-          className="composer-input"
-          rows={1}
-          placeholder={
-            recording
-              ? `جارٍ التسجيل الصوتي المشفّر... (${recordSeconds} ث)`
-              : hasRoomKey
-                ? 'اكتب رسالة مشفّرة...'
-                : 'بانتظار مفتاح التشفير...'
-          }
-          value={text}
-          onChange={handleInputChange}
-          onKeyDown={handleKeyDown}
-          disabled={!hasRoomKey || recording}
-        />
+        {recording ? (
+          <>
+            <button
+              id="btn-cancel-voice"
+              type="button"
+              className="icon-btn voice-cancel-btn"
+              onClick={cancelVoiceRecord}
+              title="حذف وإلغاء التسجيل"
+              aria-label="إلغاء التسجيل الصوتي"
+            >
+              <Trash2 size={20} />
+            </button>
 
-        {text.trim() ? (
-          <button id="btn-send-msg" type="submit" className="composer-send" disabled={!hasRoomKey || sending} title="إرسال">
-            <Send size={18} />
-          </button>
+            <div className="voice-rec-bar" role="status" aria-live="polite">
+              <span className="voice-rec-dot" />
+              <span className="voice-rec-timer">
+                {Math.floor(recordSeconds / 60)}:{String(recordSeconds % 60).padStart(2, '0')}
+              </span>
+              <div className="voice-wave" aria-hidden="true">
+                <span />
+                <span />
+                <span />
+                <span />
+                <span />
+              </div>
+              <span className="voice-rec-label">تسجيل صوتي مشفّر...</span>
+            </div>
+
+            <button
+              id="btn-send-voice"
+              type="button"
+              className="composer-send"
+              onClick={sendVoiceRecord}
+              title="إرسال الرسالة الصوتية"
+              aria-label="إرسال الرسالة الصوتية"
+            >
+              <Send size={18} />
+            </button>
+          </>
         ) : (
-          <button
-            id="btn-record-voice"
-            type="button"
-            className={`composer-send ${recording ? 'recording' : ''}`}
-            onClick={toggleVoiceRecord}
-            disabled={!hasRoomKey || sending}
-            title={recording ? 'إيقاف وإرسال الرسالة الصوتية' : 'تسجيل رسالة صوتية مشفّرة'}
-          >
-            {recording ? <Square size={17} /> : <Mic size={19} />}
-          </button>
+          <>
+            <button
+              type="button"
+              className="icon-btn"
+              onClick={() => fileInputRef.current?.click()}
+              disabled={!hasRoomKey || sending}
+              title="إرسال ملف أو صورة مشفّرة"
+            >
+              <Paperclip size={19} />
+            </button>
+
+            <textarea
+              id="composer-input"
+              className="composer-input"
+              rows={1}
+              placeholder={hasRoomKey ? 'اكتب رسالة مشفّرة...' : 'بانتظار مفتاح التشفير...'}
+              value={text}
+              onChange={handleInputChange}
+              onKeyDown={handleKeyDown}
+              disabled={!hasRoomKey}
+            />
+
+            {text.trim() ? (
+              <button id="btn-send-msg" type="submit" className="composer-send" disabled={!hasRoomKey || sending} title="إرسال">
+                <Send size={18} />
+              </button>
+            ) : (
+              <button
+                id="btn-record-voice"
+                type="button"
+                className="composer-send"
+                onClick={startVoiceRecord}
+                disabled={!hasRoomKey || sending}
+                title="تسجيل رسالة صوتية مشفّرة"
+              >
+                <Mic size={19} />
+              </button>
+            )}
+          </>
         )}
       </form>
     </section>
