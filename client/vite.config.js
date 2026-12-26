@@ -69,9 +69,9 @@ export default defineConfig({
       workbox: {
         importScripts: ['/sw-push.js'],
         globPatterns: ['**/*.{js,css,html,ico,png,svg,woff2}'],
-        globIgnores: ['**/screenshot-*.png'],
+        globIgnores: ['**/screenshot-*.png', '**/*.apk'],
         navigateFallback: '/index.html',
-        navigateFallbackDenylist: [/^\/api\//, /^\/socket\.io\//],
+        navigateFallbackDenylist: [/^\/api\//, /^\/socket\.io\//, /\.apk$/i],
         cleanupOutdatedCaches: true,
         clientsClaim: true,
         skipWaiting: true

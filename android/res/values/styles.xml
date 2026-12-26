@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="HamsTheme" parent="android:Theme.Material.NoActionBar">
+        <item name="android:colorPrimary">#0F5C4D</item>
+        <item name="android:colorPrimaryDark">#0B3B34</item>
+        <item name="android:colorAccent">#14B896</item>
+        <item name="android:statusBarColor">#0F5C4D</item>
+        <item name="android:navigationBarColor">#0B2E28</item>
+        <item name="android:windowBackground">#0B2E28</item>
+    </style>
+</resources>
