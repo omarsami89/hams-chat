@@ -19,6 +19,9 @@
     />
     <title>همس — تواصل خاص ومشفّر بالكامل</title>
     <script>
+      if (/HamsAndroidApp\/1\.0\b/i.test(navigator.userAgent || '')) {
+        document.documentElement.classList.add('hams-apk-v1');
+      }
       // Capture Chrome/Android beforeinstallprompt immediately before React mounts
       window.__hamsInstallPrompt = null;
       window.addEventListener('beforeinstallprompt', function (e) {

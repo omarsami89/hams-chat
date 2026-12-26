@@ -84,6 +84,7 @@
 
 html, body, #root {
   height: 100%;
+  height: 100dvh;
   margin: 0;
   padding: 0;
   font-family: var(--font-sans);
@@ -91,6 +92,13 @@ html, body, #root {
   color: var(--text-primary);
   -webkit-font-smoothing: antialiased;
   overflow: hidden;
+  --safe-top: env(safe-area-inset-top, 0px);
+  --safe-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+html.hams-apk-v1 {
+  --safe-top: 34px;
+  --safe-bottom: 50px;
 }
 
 button, input, textarea, select {
@@ -350,7 +358,7 @@ button:disabled {
   overflow-y: auto;
   display: flex;
   flex-direction: column;
-  padding: 20px 16px;
+  padding: calc(20px + var(--safe-top)) 16px calc(20px + var(--safe-bottom));
   background:
     radial-gradient(circle at 85% 15%, hsla(166, 62%, 34%, 0.12), transparent 46%),
     radial-gradient(circle at 12% 88%, hsla(166, 52%, 40%, 0.08), transparent 42%),
@@ -460,7 +468,7 @@ button:disabled {
 }
 
 .sidebar-header {
-  padding: 14px 16px;
+  padding: calc(14px + var(--safe-top)) 16px 14px;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -612,7 +620,7 @@ button:disabled {
 }
 
 .sidebar-footer {
-  padding: 10px 14px;
+  padding: 10px 14px calc(12px + var(--safe-bottom));
   border-top: 1px solid var(--border-subtle);
   display: flex;
   align-items: center;
@@ -693,7 +701,7 @@ button:disabled {
 }
 
 .chat-header {
-  padding: 12px 18px;
+  padding: calc(12px + var(--safe-top)) 16px 12px;
   background: var(--bg-surface);
   border-bottom: 1px solid var(--border-subtle);
   display: flex;
@@ -892,7 +900,7 @@ button:disabled {
 
 /* Composer */
 .composer {
-  padding: 10px 16px calc(10px + env(safe-area-inset-bottom));
+  padding: 10px 14px calc(12px + var(--safe-bottom));
   background: var(--bg-surface);
   border-top: 1px solid var(--border-subtle);
   display: flex;
@@ -1177,7 +1185,7 @@ button:disabled {
 }
 
 .call-topbar {
-  padding: 14px 20px;
+  padding: calc(14px + var(--safe-top)) 20px 14px;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -1231,7 +1239,7 @@ button:disabled {
 }
 
 .call-controls {
-  padding: 18px 20px calc(18px + env(safe-area-inset-bottom));
+  padding: 18px 20px calc(18px + var(--safe-bottom));
   display: flex;
   align-items: center;
   justify-content: center;
@@ -1280,7 +1288,7 @@ button:disabled {
   flex-direction: column;
   align-items: center;
   justify-content: space-between;
-  padding: calc(36px + env(safe-area-inset-top)) 24px calc(48px + env(safe-area-inset-bottom));
+  padding: calc(36px + var(--safe-top)) 24px calc(48px + var(--safe-bottom));
   text-align: center;
   animation: fadeInCall 0.2s ease-out;
 }
