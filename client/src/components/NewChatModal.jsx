@@ -121,8 +121,10 @@ export default function NewChatModal({ currentUser, identity, users, onCreated, 
                       {u.online && <span className="online-dot" />}
                     </div>
                     <div>
-                      <div style={{ fontWeight: 600 }}>{u.displayName}</div>
-                      <div style={{ fontSize: '0.78rem', color: 'var(--text-muted)', direction: 'ltr', textAlign: 'right' }}>
+                      <span className={`status-name-pill ${u.online ? 'online' : 'offline'}`} style={{ fontSize: '0.88rem' }}>
+                        {u.displayName}
+                      </span>
+                      <div style={{ fontSize: '0.78rem', color: 'var(--text-muted)', direction: 'ltr', textAlign: 'right', marginTop: 2 }}>
                         @{u.username}
                       </div>
                     </div>

@@ -151,7 +151,7 @@ export default function Sidebar({
                 </div>
                 <div className="room-meta">
                   <div className="room-top">
-                    <span className="room-name">{disp.title}</span>
+                    <span className={`room-name status-name-pill ${disp.online ? 'online' : 'offline'}`}>{disp.title}</span>
                     {room.activeCall ? (
                       <span className="call-live-pill">
                         <PhoneCall size={11} />

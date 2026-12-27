@@ -4,6 +4,7 @@ import {
   MicOff,
   Video,
   VideoOff,
+  SwitchCamera,
   PhoneOff,
   MonitorUp,
   Lock,
@@ -24,7 +25,7 @@ import { deriveCallE2eeKey } from '../crypto/e2ee.js';
 import { startOutgoingRingback, stopAllTones } from '../services/ringtone.js';
 import { getRoomDisplay } from './Sidebar.jsx';
 
-function MediaTile({ participant, isLocal }) {
+function MediaTile({ participant, isLocal, mirror }) {
   const videoRef = useRef(null);
   const audioRef = useRef(null);
 
@@ -57,7 +58,13 @@ function MediaTile({ participant, isLocal }) {
   return (
     <div className="call-tile">
       {participant.hasVideo ? (
-        <video ref={videoRef} autoPlay playsInline muted={isLocal} />
+        <video
+          ref={videoRef}
+          className={mirror ? 'mirror' : undefined}
+          autoPlay
+          playsInline
+          muted={isLocal}
+        />
       ) : (
         <div className="avatar lg" style={{ background: participant.avatarColor || '#0f5c4d' }}>
           {(participant.name || 'م').slice(0, 2)}
@@ -76,6 +83,8 @@ export default function CallModal({ room, callType, currentUser, roomKey, onClos
   const [engineLabel, setEngineLabel] = useState('E2EE');
   const [micOn, setMicOn] = useState(true);
   const [camOn, setCamOn] = useState(callType === 'video');
+  const [facingMode, setFacingMode] = useState('user');
+  const [switchingCam, setSwitchingCam] = useState(false);
   const [screenOn, setScreenOn] = useState(false);
   const [audioBlocked, setAudioBlocked] = useState(false);
   const [elapsed, setElapsed] = useState(0);
@@ -252,7 +261,7 @@ export default function CallModal({ room, callType, currentUser, roomKey, onClos
 
       if (callType === 'video') {
         try {
-          await lkRoom.localParticipant.setCameraEnabled(true);
+          await lkRoom.localParticipant.setCameraEnabled(true, { facingMode: 'user' });
         } catch {
           setCamOn(false);
         }
@@ -416,9 +425,91 @@ export default function CallModal({ room, callType, currentUser, roomKey, onClos
     const next = !camOn;
     setCamOn(next);
     if (lkRoomRef.current) {
-      await lkRoomRef.current.localParticipant.setCameraEnabled(next);
+      try {
+        await lkRoomRef.current.localParticipant.setCameraEnabled(next, next ? { facingMode } : undefined);
+      } catch {
+        setCamOn(!next);
+      }
     } else if (localStreamRef.current) {
       localStreamRef.current.getVideoTracks().forEach((t) => (t.enabled = next));
+    }
+  }
+
+  async function switchCamera() {
+    if (!camOn || switchingCam) return;
+    const nextMode = facingMode === 'user' ? 'environment' : 'user';
+    setSwitchingCam(true);
+    try {
+      if (lkRoomRef.current) {
+        const local = lkRoomRef.current.localParticipant;
+        const camPub = local.getTrackPublication(Track.Source.Camera);
+        const camTrack = camPub?.track;
+
+        let switched = false;
+        if (camTrack && typeof camTrack.restartTrack === 'function') {
+          try {
+            await camTrack.restartTrack({ facingMode: { exact: nextMode } });
+            switched = true;
+          } catch {
+            try {
+              const devices = await Room.getLocalDevices('videoinput');
+              const currentId = camTrack.mediaStreamTrack?.getSettings?.()?.deviceId;
+              if (devices.length > 1) {
+                const wantBack = nextMode === 'environment';
+                const preferred =
+                  devices.find(
+                    (d) =>
+                      d.deviceId !== currentId &&
+                      (wantBack ? /back|rear|environment/i.test(d.label) : /front|user|face/i.test(d.label))
+                  ) || devices.find((d) => d.deviceId !== currentId);
+                if (preferred) {
+                  await camTrack.restartTrack({ deviceId: { exact: preferred.deviceId } });
+                  switched = true;
+                }
+              }
+            } catch {
+              // continue to ideal facingMode fallback
+            }
+          }
+
+          if (!switched) {
+            await camTrack.restartTrack({ facingMode: nextMode });
+            switched = true;
+          }
+        } else {
+          await local.setCameraEnabled(true, { facingMode: nextMode });
+          switched = true;
+        }
+
+        if (switched) {
+          setFacingMode(nextMode);
+        }
+      } else if (localStreamRef.current) {
+        const newStream = await navigator.mediaDevices.getUserMedia({
+          video: { facingMode: { ideal: nextMode } }
+        });
+        const newVideoTrack = newStream.getVideoTracks()[0];
+        if (newVideoTrack) {
+          const oldTracks = localStreamRef.current.getVideoTracks();
+          oldTracks.forEach((t) => {
+            localStreamRef.current.removeTrack(t);
+            t.stop();
+          });
+          localStreamRef.current.addTrack(newVideoTrack);
+          for (const pc of peersRef.current.values()) {
+            const sender = pc.getSenders().find((s) => s.track?.kind === 'video');
+            if (sender) {
+              await sender.replaceTrack(newVideoTrack);
+            }
+          }
+          setFacingMode(nextMode);
+        }
+      }
+    } catch {
+      setError('تعذر تبديل الكاميرا على هذا الجهاز.');
+      setTimeout(() => setError(''), 3000);
+    } finally {
+      setSwitchingCam(false);
     }
   }
 
@@ -433,6 +524,7 @@ export default function CallModal({ room, callType, currentUser, roomKey, onClos
     }
   }
 
+  const canShareScreen = typeof navigator !== 'undefined' && typeof navigator.mediaDevices?.getDisplayMedia === 'function';
   const mm = String(Math.floor(elapsed / 60)).padStart(2, '0');
   const ss = String(elapsed % 60).padStart(2, '0');
 
@@ -474,7 +566,14 @@ export default function CallModal({ room, callType, currentUser, roomKey, onClos
             </div>
           </div>
         ) : (
-          tiles.map((t) => <MediaTile key={t.id} participant={t} isLocal={t.isLocal} />)
+          tiles.map((t) => (
+            <MediaTile
+              key={t.id}
+              participant={t}
+              isLocal={t.isLocal}
+              mirror={t.isLocal && facingMode === 'user' && !screenOn}
+            />
+          ))
         )}
       </div>
 
@@ -487,7 +586,21 @@ export default function CallModal({ room, callType, currentUser, roomKey, onClos
           {camOn ? <Video size={22} /> : <VideoOff size={22} />}
         </button>
 
-        {lkRoomRef.current && (
+        {camOn && (
+          <button
+            id="btn-switch-camera"
+            type="button"
+            className="call-ctrl-btn"
+            onClick={switchCamera}
+            disabled={switchingCam}
+            title={facingMode === 'user' ? 'التبديل إلى الكاميرا الخلفية' : 'التبديل إلى الكاميرا الأمامية'}
+            aria-label={facingMode === 'user' ? 'التبديل إلى الكاميرا الخلفية' : 'التبديل إلى الكاميرا الأمامية'}
+          >
+            <SwitchCamera size={22} />
+          </button>
+        )}
+
+        {lkRoomRef.current && canShareScreen && (
           <button
             type="button"
             className={`call-ctrl-btn ${screenOn ? 'off' : ''}`}

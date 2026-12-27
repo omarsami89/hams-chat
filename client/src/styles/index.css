@@ -593,6 +593,38 @@ button:disabled {
   white-space: nowrap;
 }
 
+.status-name-pill {
+  display: inline-block;
+  padding: 2px 10px;
+  border-radius: var(--radius-full);
+  font-weight: 700;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  transition: background-color 0.2s ease, color 0.2s ease;
+}
+
+.status-name-pill.online {
+  background: #16a34a;
+  color: #ffffff;
+}
+
+.status-name-pill.offline {
+  background: #dc2626;
+  color: #ffffff;
+}
+
+[data-theme='dark'] .status-name-pill.online {
+  background: #15803d;
+  color: #ffffff;
+}
+
+[data-theme='dark'] .status-name-pill.offline {
+  background: #b91c1c;
+  color: #ffffff;
+}
+
 .room-time {
   font-size: 0.74rem;
   color: var(--text-muted);
@@ -1227,6 +1259,10 @@ button:disabled {
   object-fit: cover;
   position: absolute;
   inset: 0;
+}
+
+.call-tile video.mirror {
+  transform: scaleX(-1);
 }
 
 .call-tile-label {

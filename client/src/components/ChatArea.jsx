@@ -312,7 +312,7 @@ export default function ChatArea({
 
           <div className="chat-header-text">
             <h2 className="chat-title">
-              <span>{disp.title}</span>
+              <span className={`status-name-pill ${disp.online ? 'online' : 'offline'}`}>{disp.title}</span>
               <Lock size={14} color="var(--accent)" title="تشفير كامل من طرف لطرف" />
             </h2>
             <div className="chat-subtitle">
