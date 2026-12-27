@@ -53,7 +53,7 @@ export default function InstallPrompt({ compact = false }) {
       return;
     }
     if (isAndroid) {
-      window.location.href = '/Hams.apk';
+      window.location.href = '/Hams.apk?v=1.0.1';
       return;
     }
     setShowGuide(true);
@@ -70,7 +70,7 @@ export default function InstallPrompt({ compact = false }) {
           {isAndroid ? (
             <a
               id="btn-download-apk"
-              href="/Hams.apk"
+              href="/Hams.apk?v=1.0.1"
               download="Hams.apk"
               className="btn btn-primary"
               style={{ padding: '5px 11px', fontSize: '0.78rem', textDecoration: 'none' }}
@@ -123,7 +123,7 @@ export default function InstallPrompt({ compact = false }) {
               ) : (
                 <>
                   <a
-                    href="/Hams.apk"
+                    href="/Hams.apk?v=1.0.1"
                     download="Hams.apk"
                     className="btn btn-primary"
                     style={{ textDecoration: 'none' }}
