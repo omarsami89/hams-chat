@@ -151,10 +151,30 @@ async function runMigrations() {
       p256dh TEXT NOT NULL,
       auth TEXT NOT NULL,
       created_at TEXT NOT NULL
+    )`,
+    `CREATE TABLE IF NOT EXISTS user_visibility (
+      viewer_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      target_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      created_at TEXT NOT NULL,
+      PRIMARY KEY (viewer_id, target_id)
     )`
   ];
 
   for (const sql of statements) {
     await execute(sql);
+  }
+
+  // Backwards-compatible column migrations for existing PostgreSQL & SQLite databases
+  const alterStatements = [
+    `ALTER TABLE users ADD COLUMN visibility_mode TEXT NOT NULL DEFAULT 'all'`,
+    `ALTER TABLE users ADD COLUMN hidden_from_others INTEGER NOT NULL DEFAULT 0`,
+    `ALTER TABLE invites ADD COLUMN restricted_to_creator INTEGER NOT NULL DEFAULT 0`
+  ];
+  for (const sql of alterStatements) {
+    try {
+      await execute(sql);
+    } catch {
+      // Column already exists
+    }
   }
 }

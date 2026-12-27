@@ -74,6 +74,8 @@ export const api = {
   revokeInvite: (id) => request(`/admin/invites/${id}`, { method: 'DELETE' }),
   getAdminUsers: () => request('/admin/users'),
   updateAdminUser: (id, payload) => request(`/admin/users/${id}`, { method: 'PATCH', body: payload }),
+  updateUserVisibility: (id, payload) => request(`/admin/users/${id}/visibility`, { method: 'PUT', body: payload }),
+  applyVisibilityPreset: (preset) => request('/admin/visibility/preset', { method: 'POST', body: { preset } }),
 
   // Directory & Rooms
   getUsers: () => request('/users'),

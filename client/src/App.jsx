@@ -118,6 +118,7 @@ export default function App() {
     const [roomsRes, usersRes] = await Promise.all([api.getRooms(), api.getUsers()]);
     setUsers(usersRes.users);
     setRooms(roomsRes.rooms);
+    setSelectedRoomId((cur) => (cur && !roomsRes.rooms.some((r) => r.id === cur) ? null : cur));
 
     const previews = {};
     for (const r of roomsRes.rooms) {
@@ -191,6 +192,7 @@ export default function App() {
       socket.on('room:updated', () => loadRoomsAndUsers());
       socket.on('room:key_updated', () => loadRoomsAndUsers());
       socket.on('user:joined', () => loadRoomsAndUsers());
+      socket.on('visibility:updated', () => loadRoomsAndUsers());
 
       socket.on('room:member_needs_key', async ({ roomId, userId, publicKey }) => {
         const cached = roomKeysRef.current.get(roomId);

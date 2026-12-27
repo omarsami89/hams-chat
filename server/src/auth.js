@@ -284,6 +284,16 @@ export function createAuthRouter(io) {
         [id, now, invite.id]
       );
 
+      // If invite was created with restricted visibility, isolate new user so they only see the inviter (admin)
+      if (invite.restricted_to_creator) {
+        const { setUserVisibility } = await import('./visibility.js');
+        await setUserVisibility(id, {
+          visibilityMode: 'custom',
+          hiddenFromOthers: true,
+          visibleUserIds: [invite.created_by]
+        });
+      }
+
       // Optional auto-join group (wrapped_key will be provided by group owner/members when they connect)
       if (invite.auto_room_id) {
         const room = await queryOne('SELECT id FROM rooms WHERE id = $1', [invite.auto_room_id]);

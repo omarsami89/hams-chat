@@ -7,6 +7,7 @@ import { authMiddleware } from './auth.js';
 import { execute, getDataDir, queryAll, queryOne } from './db.js';
 import { activeCalls, serializeActiveCall } from './calls.js';
 import { removeSubscription, saveSubscription, sendPushToUsers } from './push.js';
+import { canViewerSeeTarget, getVisibleUserIdsForViewer } from './visibility.js';
 
 export function createRoomsRouter(io, onlineUsers) {
   const router = express.Router();
@@ -20,24 +21,27 @@ export function createRoomsRouter(io, onlineUsers) {
     limits: { fileSize: 25 * 1024 * 1024 } // 25MB max encrypted blob
   });
 
-  // Directory of active users (public keys & fingerprints for E2EE)
-  router.get('/users', async (_req, res) => {
+  // Directory of active users visible to the current user (public keys & fingerprints for E2EE)
+  router.get('/users', async (req, res) => {
     const users = await queryAll(
-      `SELECT id, username, display_name, role, public_key, key_fingerprint, avatar_color, last_seen_at
+      `SELECT id, username, display_name, role, public_key, key_fingerprint, avatar_color, last_seen_at, hidden_from_others
        FROM users WHERE disabled = 0 ORDER BY display_name ASC`
     );
+    const visibleIds = await getVisibleUserIdsForViewer(req.user, users);
     res.json({
-      users: users.map((u) => ({
-        id: u.id,
-        username: u.username,
-        displayName: u.display_name,
-        role: u.role,
-        publicKey: JSON.parse(u.public_key),
-        keyFingerprint: u.key_fingerprint,
-        avatarColor: u.avatar_color,
-        online: onlineUsers.has(u.id),
-        lastSeenAt: u.last_seen_at
-      }))
+      users: users
+        .filter((u) => visibleIds.has(u.id))
+        .map((u) => ({
+          id: u.id,
+          username: u.username,
+          displayName: u.display_name,
+          role: u.role,
+          publicKey: JSON.parse(u.public_key),
+          keyFingerprint: u.key_fingerprint,
+          avatarColor: u.avatar_color,
+          online: onlineUsers.has(u.id),
+          lastSeenAt: u.last_seen_at
+        }))
     });
   });
 
@@ -62,6 +66,14 @@ export function createRoomsRouter(io, onlineUsers) {
          WHERE rm.room_id = $1`,
         [r.id]
       );
+
+      // Hide DM rooms whose other participant is restricted from this user's visibility
+      if (r.type === 'dm' && req.user.role !== 'admin') {
+        const other = members.find((m) => m.id !== req.user.id);
+        if (other && !(await canViewerSeeTarget(req.user, other.id))) {
+          continue;
+        }
+      }
 
       const lastMsg = await queryOne(
         `SELECT id, sender_id, msg_type, ciphertext, iv, key_version, created_at
@@ -126,6 +138,13 @@ export function createRoomsRouter(io, onlineUsers) {
         return res.status(400).json({ error: 'يرجى إدخال اسم المجموعة واختيار عضو واحد على الأقل' });
       }
 
+      // Enforce visibility permissions
+      for (const uid of memberIds) {
+        if (uid !== req.user.id && !(await canViewerSeeTarget(req.user, uid))) {
+          return res.status(403).json({ error: 'لا تملك صلاحية مراسلة أحد الأشخاص المختارين' });
+        }
+      }
+
       // Deduplicate existing DM between the same two users
       if (type === 'dm') {
         const otherId = memberIds.find((id) => id !== req.user.id);
@@ -178,6 +197,9 @@ export function createRoomsRouter(io, onlineUsers) {
     const me = await queryOne('SELECT * FROM room_members WHERE room_id = $1 AND user_id = $2', [roomId, req.user.id]);
     if (!room || !me) {
       return res.status(403).json({ error: 'لا تملك صلاحية تعديل هذه المجموعة' });
+    }
+    if (userId !== req.user.id && !(await canViewerSeeTarget(req.user, userId))) {
+      return res.status(403).json({ error: 'لا تملك صلاحية إضافة هذا الشخص' });
     }
 
     const exists = await queryOne('SELECT * FROM room_members WHERE room_id = $1 AND user_id = $2', [roomId, userId]);

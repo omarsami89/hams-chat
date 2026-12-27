@@ -163,7 +163,7 @@ async function main() {
 
   // API routes
   app.use('/api/auth', authLimiter, createAuthRouter(io));
-  app.use('/api/admin', createAdminRouter());
+  app.use('/api/admin', createAdminRouter(io));
   app.use('/api', createRoomsRouter(io, onlineUsers));
   app.use('/api/calls', createCallsRouter(io));
 

@@ -10,7 +10,11 @@ import {
   Shield,
   Ban,
   CheckCircle2,
-  Link2
+  Link2,
+  Eye,
+  EyeOff,
+  Users,
+  Lock
 } from 'lucide-react';
 import { api } from '../services/api.js';
 
@@ -19,6 +23,8 @@ export default function AdminInvitesModal({ rooms, onClose }) {
   const [invites, setInvites] = useState([]);
   const [users, setUsers] = useState([]);
   const [loading, setLoading] = useState(false);
+  const [savingId, setSavingId] = useState('');
+  const [statusMsg, setStatusMsg] = useState('');
   const [error, setError] = useState('');
 
   // Create invite form
@@ -26,6 +32,13 @@ export default function AdminInvitesModal({ rooms, onClose }) {
   const [expiresInHours, setExpiresInHours] = useState(24);
   const [maxUses, setMaxUses] = useState(1);
   const [autoRoomId, setAutoRoomId] = useState('');
+  const [restrictedToCreator, setRestrictedToCreator] = useState(false);
+
+  // Per-user visibility editor state
+  const [editingUserId, setEditingUserId] = useState(null);
+  const [draftMode, setDraftMode] = useState('all'); // 'all' | 'admin_only' | 'custom'
+  const [draftHidden, setDraftHidden] = useState(false);
+  const [draftVisibleIds, setDraftVisibleIds] = useState([]);
 
   // Latest generated invite + QR
   const [createdInvite, setCreatedInvite] = useState(null);
@@ -33,6 +46,7 @@ export default function AdminInvitesModal({ rooms, onClose }) {
   const [copiedId, setCopiedId] = useState('');
 
   const groupRooms = rooms.filter((r) => r.type === 'group');
+  const adminIds = users.filter((u) => u.role === 'admin').map((u) => u.id);
 
   async function refresh() {
     setError('');
@@ -49,6 +63,11 @@ export default function AdminInvitesModal({ rooms, onClose }) {
     refresh();
   }, []);
 
+  function flashStatus(msg) {
+    setStatusMsg(msg);
+    setTimeout(() => setStatusMsg(''), 3000);
+  }
+
   async function handleCreateInvite(e) {
     e.preventDefault();
     setLoading(true);
@@ -58,7 +77,8 @@ export default function AdminInvitesModal({ rooms, onClose }) {
         note,
         expiresInHours: Number(expiresInHours),
         maxUses: Number(maxUses),
-        autoRoomId: autoRoomId || null
+        autoRoomId: autoRoomId || null,
+        restrictedToCreator
       });
       const url = `${window.location.origin}/invite/${data.invite.code}`;
       const qr = await QRCode.toDataURL(url, { width: 220, margin: 1, color: { dark: '#0b2e28', light: '#ffffff' } });
@@ -105,6 +125,101 @@ export default function AdminInvitesModal({ rooms, onClose }) {
     await refresh();
   }
 
+  function isAdminOnlyList(ids) {
+    if (!ids || ids.length === 0 || adminIds.length === 0) return false;
+    return ids.every((id) => adminIds.includes(id)) && adminIds.every((aid) => ids.includes(aid));
+  }
+
+  function getVisibilitySummary(u) {
+    if (u.role === 'admin') return { label: 'يرى الجميع (أدمن)', cls: '' };
+    if (u.visibilityMode === 'custom') {
+      if (isAdminOnlyList(u.visibleUserIds)) {
+        return { label: 'يرى الأدمن فقط', cls: 'danger' };
+      }
+      return { label: `يرى ${u.visibleUserIds.length} أشخاص فقط`, cls: 'neutral' };
+    }
+    return { label: 'يرى الجميع', cls: '' };
+  }
+
+  function openVisibilityEditor(u) {
+    if (editingUserId === u.id) {
+      setEditingUserId(null);
+      return;
+    }
+    setEditingUserId(u.id);
+    setDraftHidden(Boolean(u.hiddenFromOthers));
+    if (u.visibilityMode === 'custom') {
+      if (isAdminOnlyList(u.visibleUserIds)) {
+        setDraftMode('admin_only');
+      } else {
+        setDraftMode('custom');
+      }
+      setDraftVisibleIds(u.visibleUserIds || []);
+    } else {
+      setDraftMode('all');
+      setDraftVisibleIds(adminIds);
+    }
+  }
+
+  function handleDraftModeChange(nextMode) {
+    setDraftMode(nextMode);
+    if (nextMode === 'admin_only') {
+      setDraftVisibleIds(adminIds);
+      setDraftHidden(true);
+    } else if (nextMode === 'all') {
+      setDraftHidden(false);
+    } else if (nextMode === 'custom' && draftVisibleIds.length === 0) {
+      setDraftVisibleIds(adminIds);
+    }
+  }
+
+  function toggleTargetUser(targetId) {
+    setDraftVisibleIds((prev) =>
+      prev.includes(targetId) ? prev.filter((id) => id !== targetId) : [...prev, targetId]
+    );
+  }
+
+  async function handleSaveVisibility(u) {
+    setSavingId(u.id);
+    setError('');
+    try {
+      const isCustom = draftMode !== 'all';
+      const visibleUserIds =
+        draftMode === 'admin_only' ? adminIds : draftMode === 'custom' ? draftVisibleIds : [];
+      await api.updateUserVisibility(u.id, {
+        visibilityMode: isCustom ? 'custom' : 'all',
+        hiddenFromOthers: draftHidden,
+        visibleUserIds
+      });
+      await refresh();
+      setEditingUserId(null);
+      flashStatus(`تم تحديث صلاحية الظهور لـ ${u.displayName} فوراً`);
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setSavingId('');
+    }
+  }
+
+  async function handleBulkPreset(preset) {
+    setSavingId(preset);
+    setError('');
+    try {
+      await api.applyVisibilityPreset(preset);
+      await refresh();
+      setEditingUserId(null);
+      flashStatus(
+        preset === 'admin_only'
+          ? 'تم تطبيق الوضع الخاص: جميع الأعضاء لا يرون إلا الأدمن فقط'
+          : 'تم فتح الظهور: جميع الأعضاء يرون بعضهم البعض الآن'
+      );
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setSavingId('');
+    }
+  }
+
   function getInviteStatus(inv) {
     if (inv.revoked) return { label: 'ملغى', cls: 'danger' };
     if (inv.useCount >= inv.maxUses) return { label: 'مُستخدم', cls: 'neutral' };
@@ -118,7 +233,7 @@ export default function AdminInvitesModal({ rooms, onClose }) {
         <div className="modal-header">
           <h3>
             <UserPlus size={19} color="var(--accent)" />
-            لوحة الأدمن — الدعوات والأعضاء
+            لوحة الأدمن — الدعوات وظهور الأعضاء
           </h3>
           <button type="button" className="icon-btn" onClick={onClose} aria-label="إغلاق">
             <X size={18} />
@@ -139,11 +254,12 @@ export default function AdminInvitesModal({ rooms, onClose }) {
               className={`tab-btn ${tab === 'users' ? 'active' : ''}`}
               onClick={() => setTab('users')}
             >
-              الأعضاء المسجّلون ({users.length})
+              الأعضاء والظهور ({users.length})
             </button>
           </div>
 
           {error && <div className="alert error">{error}</div>}
+          {statusMsg && <div className="alert success">{statusMsg}</div>}
 
           {tab === 'invites' && (
             <>
@@ -218,6 +334,15 @@ export default function AdminInvitesModal({ rooms, onClose }) {
                   </div>
                 )}
 
+                <label className="vis-checkbox-row">
+                  <input
+                    type="checkbox"
+                    checked={restrictedToCreator}
+                    onChange={(e) => setRestrictedToCreator(e.target.checked)}
+                  />
+                  <span>تقييد الظهور عند التسجيل: لا يرى إلا الأدمن فقط (ومخفي عن باقي الأعضاء)</span>
+                </label>
+
                 <button id="btn-create-invite" className="btn btn-primary" type="submit" disabled={loading}>
                   <Link2 size={17} />
                   {loading ? 'جارٍ الإنشاء...' : 'توليد رابط دعوة + QR Code'}
@@ -261,9 +386,10 @@ export default function AdminInvitesModal({ rooms, onClose }) {
                   return (
                     <div key={inv.id} className="list-card">
                       <div style={{ minWidth: 0 }}>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
                           <strong style={{ fontSize: '0.9rem' }}>{inv.note || 'دعوة خاصة'}</strong>
                           <span className={`badge ${st.cls}`}>{st.label}</span>
+                          {inv.restrictedToCreator && <span className="badge neutral">يرى الأدمن فقط</span>}
                         </div>
                         <div style={{ fontSize: '0.78rem', color: 'var(--text-muted)', marginTop: 4 }}>
                           استخدام: {inv.useCount}/{inv.maxUses}
@@ -301,43 +427,192 @@ export default function AdminInvitesModal({ rooms, onClose }) {
           )}
 
           {tab === 'users' && (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-              {users.map((u) => (
-                <div key={u.id} className="list-card">
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-                    <div className="avatar sm" style={{ background: u.avatarColor }}>
-                      {u.displayName.slice(0, 2)}
-                    </div>
-                    <div>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                        <strong>{u.displayName}</strong>
-                        {u.role === 'admin' && (
-                          <span className="badge">
-                            <Shield size={11} />
-                            أدمن
-                          </span>
-                        )}
-                        {u.disabled && <span className="badge danger">موقوف</span>}
-                      </div>
-                      <div style={{ fontSize: '0.77rem', color: 'var(--text-muted)', direction: 'ltr', textAlign: 'right' }}>
-                        @{u.username}
-                      </div>
-                    </div>
-                  </div>
-
-                  {u.role !== 'admin' && (
-                    <button
-                      type="button"
-                      className={`btn ${u.disabled ? 'btn-secondary' : 'btn-ghost'}`}
-                      style={{ padding: '6px 12px', fontSize: '0.8rem' }}
-                      onClick={() => handleToggleUser(u)}
-                    >
-                      {u.disabled ? <CheckCircle2 size={15} /> : <Ban size={15} color="var(--danger)" />}
-                      {u.disabled ? 'تفعيل' : 'إيقاف'}
-                    </button>
-                  )}
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+              <div className="vis-bulk-box">
+                <div style={{ fontSize: '0.84rem', fontWeight: 700, display: 'flex', alignItems: 'center', gap: 6 }}>
+                  <Eye size={16} color="var(--accent)" />
+                  تحكم سريع في ظهور الأشخاص للجميع:
                 </div>
-              ))}
+                <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    style={{ flex: 1, minWidth: 150, padding: '8px 12px', fontSize: '0.8rem' }}
+                    onClick={() => handleBulkPreset('admin_only')}
+                    disabled={Boolean(savingId)}
+                  >
+                    <Lock size={14} />
+                    الكل لا يرى غيري (الأدمن فقط)
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-secondary"
+                    style={{ flex: 1, minWidth: 150, padding: '8px 12px', fontSize: '0.8rem' }}
+                    onClick={() => handleBulkPreset('all_open')}
+                    disabled={Boolean(savingId)}
+                  >
+                    <Users size={14} />
+                    الكل يرى الجميع
+                  </button>
+                </div>
+              </div>
+
+              {users.map((u) => {
+                const vis = getVisibilitySummary(u);
+                const isEditing = editingUserId === u.id;
+                const otherChoices = users.filter((x) => x.id !== u.id && !x.disabled);
+
+                return (
+                  <div key={u.id} className="vis-user-card">
+                    <div className="vis-user-row">
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
+                        <div className="avatar sm" style={{ background: u.avatarColor }}>
+                          {u.displayName.slice(0, 2)}
+                        </div>
+                        <div style={{ minWidth: 0 }}>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                            <strong>{u.displayName}</strong>
+                            {u.role === 'admin' && (
+                              <span className="badge">
+                                <Shield size={11} />
+                                أدمن
+                              </span>
+                            )}
+                            {u.disabled && <span className="badge danger">موقوف</span>}
+                          </div>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', marginTop: 3 }}>
+                            <span style={{ fontSize: '0.76rem', color: 'var(--text-muted)', direction: 'ltr' }}>
+                              @{u.username}
+                            </span>
+                            {u.role !== 'admin' && (
+                              <>
+                                <span className={`badge ${vis.cls}`} style={{ fontSize: '0.7rem', padding: '1px 7px' }}>
+                                  {vis.label}
+                                </span>
+                                {u.hiddenFromOthers && (
+                                  <span className="badge neutral" style={{ fontSize: '0.7rem', padding: '1px 7px' }}>
+                                    مخفي عن الباقين
+                                  </span>
+                                )}
+                              </>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+
+                      {u.role !== 'admin' && (
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexShrink: 0 }}>
+                          <button
+                            type="button"
+                            className={`btn ${isEditing ? 'btn-primary' : 'btn-secondary'}`}
+                            style={{ padding: '6px 10px', fontSize: '0.78rem' }}
+                            onClick={() => openVisibilityEditor(u)}
+                          >
+                            {u.visibilityMode === 'custom' ? <EyeOff size={14} /> : <Eye size={14} />}
+                            الظهور
+                          </button>
+                          <button
+                            type="button"
+                            className={`btn ${u.disabled ? 'btn-secondary' : 'btn-ghost'}`}
+                            style={{ padding: '6px 10px', fontSize: '0.78rem' }}
+                            onClick={() => handleToggleUser(u)}
+                            title={u.disabled ? 'تفعيل الحساب' : 'إيقاف الحساب'}
+                          >
+                            {u.disabled ? <CheckCircle2 size={15} /> : <Ban size={15} color="var(--danger)" />}
+                          </button>
+                        </div>
+                      )}
+                    </div>
+
+                    {isEditing && (
+                      <div className="vis-editor">
+                        <div style={{ fontSize: '0.82rem', fontWeight: 700, marginBottom: 6 }}>
+                          من يظهر لـ «{u.displayName}»؟
+                        </div>
+                        <div className="vis-mode-pills">
+                          <button
+                            type="button"
+                            className={`vis-mode-btn ${draftMode === 'all' ? 'active' : ''}`}
+                            onClick={() => handleDraftModeChange('all')}
+                          >
+                            يرى الجميع
+                          </button>
+                          <button
+                            type="button"
+                            className={`vis-mode-btn ${draftMode === 'admin_only' ? 'active' : ''}`}
+                            onClick={() => handleDraftModeChange('admin_only')}
+                          >
+                            لا يرى غيري (الأدمن فقط)
+                          </button>
+                          <button
+                            type="button"
+                            className={`vis-mode-btn ${draftMode === 'custom' ? 'active' : ''}`}
+                            onClick={() => handleDraftModeChange('custom')}
+                          >
+                            أشخاص محددون
+                          </button>
+                        </div>
+
+                        {draftMode === 'custom' && (
+                          <div className="vis-checklist">
+                            <div style={{ fontSize: '0.78rem', color: 'var(--text-secondary)', marginBottom: 4 }}>
+                              اختر الأشخاص المسموح بظهورهم عند {u.displayName}:
+                            </div>
+                            {otherChoices.map((target) => {
+                              const checked = draftVisibleIds.includes(target.id);
+                              return (
+                                <label key={target.id} className="vis-check-item">
+                                  <input
+                                    type="checkbox"
+                                    checked={checked}
+                                    onChange={() => toggleTargetUser(target.id)}
+                                  />
+                                  <span>
+                                    {target.displayName}{' '}
+                                    <span style={{ color: 'var(--text-muted)', fontSize: '0.75rem' }}>
+                                      (@{target.username}{target.role === 'admin' ? ' • أدمن' : ''})
+                                    </span>
+                                  </span>
+                                </label>
+                              );
+                            })}
+                          </div>
+                        )}
+
+                        <label className="vis-checkbox-row" style={{ marginTop: 8 }}>
+                          <input
+                            type="checkbox"
+                            checked={draftHidden}
+                            onChange={(e) => setDraftHidden(e.target.checked)}
+                          />
+                          <span>إخفاء «{u.displayName}» أيضاً عن باقي الأعضاء الآخرين</span>
+                        </label>
+
+                        <div style={{ display: 'flex', gap: 8, marginTop: 10 }}>
+                          <button
+                            type="button"
+                            className="btn btn-primary"
+                            style={{ flex: 1, padding: '8px 12px', fontSize: '0.82rem' }}
+                            onClick={() => handleSaveVisibility(u)}
+                            disabled={savingId === u.id}
+                          >
+                            <Check size={15} />
+                            {savingId === u.id ? 'جارٍ الحفظ...' : 'حفظ صلاحية الظهور'}
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-secondary"
+                            style={{ padding: '8px 12px', fontSize: '0.82rem' }}
+                            onClick={() => setEditingUserId(null)}
+                          >
+                            إلغاء
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
             </div>
           )}
         </div>
